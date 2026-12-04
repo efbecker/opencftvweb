@@ -1,0 +1,37 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: webcftv
+          POSTGRES_PASSWORD: webcftv
+          POSTGRES_DB: webcftv_test
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Dependências
+        run: pip install -r backend/requirements-dev.txt
+      - name: Testes (unitários + integração)
+        working-directory: backend
+        env:
+          WEBCFTV_TEST_DATABASE_URL: postgresql://webcftv:webcftv@127.0.0.1:5432/webcftv_test
+        run: pytest -q
+      - name: Sintaxe do frontend (ES modules)
+        run: for f in frontend/js/*.js; do cp "$f" /tmp/check.mjs && node --check /tmp/check.mjs || exit 1; done
+      - name: Sintaxe do install.sh
+        run: bash -n install.sh

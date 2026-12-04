@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="dark">
+    <title>WebCFTV · Monitoramento</title>
+    <link rel="icon" href="/img/logo.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="/css/app.css">
+    <script type="module" src="/js/app.js"></script>
+</head>
+<body class="loading">
+<header class="topbar">
+    <div class="brand"><img src="/img/logo.svg" alt="" width="26" height="26"><span>WebCFTV</span></div>
+    <nav class="nav">
+        <button type="button" class="nav-tab" data-view="live">Ao Vivo</button>
+        <button type="button" class="nav-tab" data-view="playback" data-perm="playback">Playback</button>
+        <button type="button" class="nav-tab" data-view="admin" data-perm="servers.manage">Administração</button>
+    </nav>
+    <span class="spacer"></span>
+    <span id="clock" class="clock"></span>
+    <div class="user">
+        <span id="userName"></span>
+        <span id="userRole" class="badge"></span>
+        <button type="button" class="btn btn-sm" id="passwordBtn" title="Alterar senha">🔑</button>
+        <button type="button" class="btn btn-sm" id="logoutBtn">Sair</button>
+    </div>
+</header>
+<main>
+    <div id="view-live" class="view view-live"></div>
+    <div id="view-playback" class="view view-playback" hidden></div>
+    <div id="view-admin" class="view view-admin" hidden></div>
+</main>
+<noscript>Este sistema requer JavaScript habilitado.</noscript>
+</body>
+</html>

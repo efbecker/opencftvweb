@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="dark">
+    <title>WebCFTV · Acesso</title>
+    <link rel="icon" href="/img/logo.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="/css/app.css">
+    <script type="module" src="/js/login.js"></script>
+</head>
+<body class="login-page">
+<form id="loginForm" class="login-card" autocomplete="on">
+    <div class="brand brand-lg"><img src="/img/logo.svg" alt="" width="40" height="40"><span>WebCFTV</span></div>
+    <p class="muted">Monitoramento de câmeras</p>
+    <label for="username">Usuário</label>
+    <input id="username" name="username" type="text" autocomplete="username" required autofocus>
+    <label for="password">Senha</label>
+    <input id="password" name="password" type="password" autocomplete="current-password" required>
+    <label class="chk"><input id="remember" type="checkbox"> Manter conectado neste computador</label>
+    <button type="submit" class="btn btn-primary btn-block">Entrar</button>
+    <p id="loginError" class="error" role="alert" hidden></p>
+</form>
+</body>
+</html>
