@@ -1,0 +1,27 @@
+# go2rtc - configuração do media gateway do WebCFTV
+# Gerado pelo install.sh apenas na primeira instalação (o go2rtc grava aqui os
+# streams criados via API, portanto este arquivo é preservado em reinstalações).
+# Permissão 0600: contém URLs RTSP com credenciais dos NVRs.
+
+api:
+  listen: "127.0.0.1:1984"   # somente local; o navegador acessa via API autenticada (Apache -> FastAPI)
+
+rtsp:
+  listen: "127.0.0.1:8554"   # interno: usado pelas fontes multicast (exec:ffmpeg ... {output})
+
+webrtc:
+  listen: ":8555"            # UDP e TCP - liberar no firewall
+  candidates:
+    - __LAN_IP__:8555        # IP do servidor na LAN/VPN
+    # - 203.0.113.10:8555    # descomente com o IP público para acesso externo (WAN/NAT)
+    - stun:8555              # descobre o IP público automaticamente via STUN
+  ice_servers:
+    - urls: [ "stun:stun.l.google.com:19302" ]
+
+ffmpeg:
+  bin: /usr/bin/ffmpeg
+
+log:
+  level: info
+
+streams: {}

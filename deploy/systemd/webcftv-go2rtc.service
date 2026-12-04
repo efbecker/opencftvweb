@@ -1,0 +1,29 @@
+[Unit]
+Description=WebCFTV - Media gateway (go2rtc: RTSP/ONVIF -> WebRTC/MSE/HLS)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=webcftv
+Group=webcftv
+WorkingDirectory=/opt/webcftv/media
+ExecStart=/opt/webcftv/media/go2rtc -config /opt/webcftv/media/go2rtc.yaml
+Restart=always
+RestartSec=3
+LimitNOFILE=65536
+
+# Hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/webcftv/media
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target

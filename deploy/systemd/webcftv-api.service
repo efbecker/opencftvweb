@@ -1,0 +1,34 @@
+[Unit]
+Description=WebCFTV - API REST (FastAPI/Uvicorn)
+After=network-online.target postgresql.service webcftv-go2rtc.service
+Wants=network-online.target postgresql.service webcftv-go2rtc.service
+
+[Service]
+Type=simple
+User=webcftv
+Group=webcftv
+WorkingDirectory=/opt/webcftv/backend
+EnvironmentFile=/etc/webcftv/webcftv.env
+ExecStart=/opt/webcftv/venv/bin/uvicorn app.main:app \
+    --host 127.0.0.1 --port 8000 \
+    --workers ${WEBCFTV_API_WORKERS} \
+    --proxy-headers --forwarded-allow-ips 127.0.0.1 \
+    --no-server-header --log-level warning
+Restart=always
+RestartSec=3
+LimitNOFILE=65536
+
+# Hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/webcftv/exports
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target

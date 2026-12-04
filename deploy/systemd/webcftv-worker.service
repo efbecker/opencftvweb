@@ -1,0 +1,29 @@
+[Unit]
+Description=WebCFTV - Worker (healthcheck, sincronização go2rtc, exportações MP4, limpeza)
+After=network-online.target postgresql.service webcftv-go2rtc.service
+Wants=network-online.target postgresql.service webcftv-go2rtc.service
+
+[Service]
+Type=simple
+User=webcftv
+Group=webcftv
+WorkingDirectory=/opt/webcftv/backend
+EnvironmentFile=/etc/webcftv/webcftv.env
+ExecStart=/opt/webcftv/venv/bin/python -m app.worker
+Restart=always
+RestartSec=5
+
+# Hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/webcftv/exports
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target

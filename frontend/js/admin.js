@@ -1,0 +1,476 @@
+// Administração: servidores CFTV, câmeras, grupos, usuários/RBAC, auditoria e status.
+
+import {api} from './api.js';
+import {buildForm, clear, fill, confirmDialog, fmtDateTime, h, modal, readForm, STATUS_LABEL, toast, toastError} from './ui.js';
+
+const ROLE_LABEL = {admin: 'Administrador', operator: 'Operador NOC', viewer: 'Visualizador'};
+const TZS = ['America/Sao_Paulo', 'America/Manaus', 'America/Cuiaba', 'America/Belem', 'America/Fortaleza',
+    'America/Recife', 'America/Bahia', 'America/Porto_Velho', 'America/Rio_Branco', 'America/Noronha', 'UTC'];
+
+export class AdminView {
+    constructor(root, me) {
+        this.root = root;
+        this.me = me;
+        this.tab = 'servers';
+        this.vendors = [];
+        this.servers = [];
+        this.groups = [];
+        const tabs = [['servers', 'Servidores'], ['cameras', 'Câmeras'], ['groups', 'Grupos'], ['users', 'Usuários'],
+            ['audit', 'Auditoria'], ['system', 'Sistema']];
+        this.tabBar = h('nav.subtabs', tabs.map(([id, label]) => h('button.subtab', {
+            type: 'button', dataset: {tab: id}, onclick: () => this.show(id),
+        }, label)));
+        this.body = h('div.admin-body');
+        fill(root, h('section.admin', this.tabBar, this.body));
+    }
+
+    async init() {
+        try {
+            [this.vendors, this.groups] = await Promise.all([api.get('/api/servers/vendors'), api.get('/api/groups')]);
+        } catch (e) {
+            toastError(e);
+        }
+        this.show(this.tab);
+    }
+
+    show(tab) {
+        this.tab = tab;
+        for (const b of this.tabBar.children) b.classList.toggle('active', b.dataset.tab === tab);
+        clear(this.body);
+        clearInterval(this.refreshTimer);
+        ({
+            servers: () => this.renderServers(),
+            cameras: () => this.renderCameras(),
+            groups: () => this.renderGroups(),
+            users: () => this.renderUsers(),
+            audit: () => this.renderAudit(),
+            system: () => this.renderSystem(),
+        })[tab]();
+    }
+
+    suspend() {
+        clearInterval(this.refreshTimer);
+    }
+
+    resume() {
+        this.show(this.tab);
+    }
+
+    // ================================================================ servidores
+    serverFields(isEdit) {
+        return [
+            {type: 'section', label: 'Identificação'},
+            {name: 'name', label: 'Nome do servidor', required: true, placeholder: 'CFTV03'},
+            {name: 'vendor', label: 'Fabricante / protocolo', type: 'select',
+                options: this.vendors.map(v => ({value: v.id, label: v.label}))},
+            {name: 'description', label: 'Descrição', full: true},
+            {name: 'location', label: 'Localidade'},
+            {name: 'timezone', label: 'Fuso horário do NVR', type: 'select', options: TZS.map(t => ({value: t, label: t})),
+                help: 'Usado para converter horários de gravação.'},
+            {type: 'section', label: 'Rede'},
+            {name: 'host', label: 'Endereço IP / Hostname', required: true, placeholder: '192.168.10.251'},
+            {name: 'api_port', label: 'Porta de controle / API', type: 'number', min: 1, max: 65535, value: 80},
+            {name: 'rtsp_port', label: 'Porta RTSP', type: 'number', min: 1, max: 65535, value: 554},
+            {name: 'onvif_port', label: 'Porta ONVIF (opcional)', type: 'number', min: 1, max: 65535,
+                help: 'Vazio = usa a porta de API.'},
+            {name: 'connection_mode', label: 'Método de conexão', type: 'select', options: [
+                {value: 'internal', label: 'Conexão Interna (LAN/VPN)'}, {value: 'external', label: 'Conexão Externa (WAN/NAT)'}]},
+            {name: 'transport', label: 'Transporte de mídia', type: 'select', options: [
+                {value: 'tcp', label: 'Unicast TCP'}, {value: 'udp', label: 'Unicast UDP'}, {value: 'multicast', label: 'Multicast'}],
+                help: 'Em conexão externa o transporte é forçado para TCP.'},
+            {type: 'section', label: 'Credenciais (armazenadas criptografadas)'},
+            {name: 'username', label: 'Usuário', autocomplete: 'off',
+                placeholder: isEdit ? '(inalterado)' : ''},
+            {name: 'password', label: 'Senha', type: 'password', autocomplete: 'new-password',
+                placeholder: isEdit ? '(inalterada)' : ''},
+            isEdit ? {name: 'clear_credentials', label: 'Remover credenciais salvas', type: 'checkbox'} : null,
+            {type: 'section', label: 'Inicialização'},
+            {name: 'auto_login', label: 'Auto-Login (conectar ao abrir a interface)', type: 'checkbox', value: true},
+            {name: 'auto_connect', label: 'Auto-Conectar (reconectar automaticamente)', type: 'checkbox', value: true},
+            {name: 'enabled', label: 'Servidor habilitado', type: 'checkbox', value: true},
+        ].filter(Boolean);
+    }
+
+    async renderServers() {
+        const tbody = h('tbody');
+        this.body.append(h('div.section-head', h('h3', 'Servidores CFTV'),
+            h('button.btn.btn-primary', {type: 'button', onclick: () => this.editServer()}, '+ Novo servidor')),
+        h('table.table', h('thead', h('tr', ['Status', 'Nome', 'Endereço', 'API/RTSP', 'Fabricante', 'Conexão', 'Localidade', 'Ações'].map(t => h('th', t)))), tbody));
+        const load = async () => {
+            try {
+                this.servers = await api.get('/api/servers');
+            } catch (e) {
+                return toastError(e);
+            }
+            fill(tbody, this.servers.length ? this.servers.map(s => h('tr', {class: s.enabled ? '' : 'disabled'},
+                h('td', h(`span.status-pill.st-${s.status}`, STATUS_LABEL[s.status] + (s.latency_ms != null ? ` · ${s.latency_ms} ms` : ''))),
+                h('td', h('strong', s.name)),
+                h('td', s.host),
+                h('td', `${s.api_port} / ${s.rtsp_port}`),
+                h('td', (this.vendors.find(v => v.id === s.vendor) || {}).label || s.vendor),
+                h('td', `${s.connection_mode === 'external' ? 'Externa' : 'Interna'} · ${s.transport.toUpperCase()}`),
+                h('td', s.location || '—'),
+                h('td.actions',
+                    h('button.btn.btn-sm', {type: 'button', title: 'Testar conexão agora', onclick: () => this.checkServer(s)}, 'Testar'),
+                    h('button.btn.btn-sm', {type: 'button', onclick: () => this.discover(s)}, 'Câmeras'),
+                    h('button.btn.btn-sm', {type: 'button', onclick: () => this.editServer(s)}, 'Editar'),
+                    h('button.btn.btn-sm.btn-danger', {type: 'button', onclick: () => this.deleteServer(s)}, 'Excluir'))))
+                : h('tr', h('td', {colspan: 8}, h('p.muted.pad', 'Nenhum servidor cadastrado. Clique em "+ Novo servidor".'))));
+        };
+        await load();
+        this.refreshTimer = setInterval(load, 15000);
+    }
+
+    async editServer(s) {
+        const fields = this.serverFields(Boolean(s));
+        const values = s ? {...s, username: '', password: ''} : {vendor: 'generic', timezone: 'America/Sao_Paulo'};
+        const form = buildForm(fields, values);
+        const ok = await modal(s ? `Editar servidor ${s.name}` : 'Novo servidor CFTV', form, {
+            wide: true,
+            actions: [{label: 'Cancelar', value: null}, {
+                label: 'Salvar', primary: true, handler: async () => {
+                    const d = readForm(form, fields);
+                    if (s) {
+                        if (d.username === '') d.username = null;
+                        if (d.password === '') d.password = null;
+                        await api.put(`/api/servers/${s.id}`, d);
+                    } else {
+                        const r = await api.post('/api/servers', d);
+                        d.id = r.id;
+                    }
+                    return d;
+                },
+            }],
+        });
+        if (ok) {
+            toast('Servidor salvo', 'success');
+            this.show('servers');
+        }
+    }
+
+    async checkServer(s) {
+        try {
+            const r = await api.post(`/api/servers/${s.id}/check`);
+            toast(`${s.name}: ${STATUS_LABEL[r.status]}${r.latency_ms != null ? ` (${r.latency_ms} ms)` : ''} — ${r.detail}`,
+                r.status === 'online' ? 'success' : r.status === 'offline' ? 'error' : 'info', 6000);
+            this.show('servers');
+        } catch (e) {
+            toastError(e);
+        }
+    }
+
+    async deleteServer(s) {
+        if (!await confirmDialog(`Excluir o servidor "${s.name}" e todas as suas câmeras?`)) return;
+        try {
+            await api.del(`/api/servers/${s.id}`);
+            toast('Servidor excluído', 'success');
+            this.show('servers');
+        } catch (e) {
+            toastError(e);
+        }
+    }
+
+    /** Descoberta automática de canais (ISAPI/CGI) ou criação manual em lote. */
+    async discover(s) {
+        let channels = null;
+        let note = '';
+        try {
+            channels = await api.post(`/api/servers/${s.id}/discover`);
+        } catch (e) {
+            note = e.message;
+        }
+        const groupSel = h('select', h('option', {value: ''}, '(sem grupo)'), this.groups.map(g => h('option', {value: g.id}, g.name)));
+        let content;
+        let collect;
+        if (channels && channels.length) {
+            const rows = channels.map(c => {
+                const chk = h('input', {type: 'checkbox', checked: !c.exists, disabled: c.exists});
+                const name = h('input', {type: 'text', value: c.name});
+                return {c, chk, name, el: h('tr', h('td', chk), h('td', String(c.channel)), h('td', name), h('td', c.exists ? 'já cadastrada' : ''))};
+            });
+            content = h('div', h('p', `${channels.length} canal(is) encontrados no equipamento.`),
+                h('div.form-row', h('label', 'Grupo'), groupSel),
+                h('table.table', h('thead', h('tr', ['', 'Canal', 'Nome', ''].map(t => h('th', t)))), h('tbody', rows.map(r => r.el))));
+            collect = () => rows.filter(r => r.chk.checked && !r.c.exists).map(r => ({channel: r.c.channel, name: r.name.value}));
+        } else {
+            const count = h('input', {type: 'number', min: 1, max: 256, value: 4});
+            const prefix = h('input', {type: 'text', value: 'Câmera'});
+            content = h('div',
+                h('p.muted', note ? `Descoberta automática indisponível: ${note}` : 'Nenhum canal retornado pelo equipamento.'),
+                h('p', 'Criar canais manualmente (o caminho RTSP padrão do fabricante será usado; ajuste depois em Câmeras):'),
+                h('div.form-grid', h('div.form-row', h('label', 'Quantidade de canais'), count),
+                    h('div.form-row', h('label', 'Prefixo do nome'), prefix),
+                    h('div.form-row', h('label', 'Grupo'), groupSel)));
+            collect = () => Array.from({length: Number(count.value) || 0}, (_, i) => ({channel: i + 1, name: `${prefix.value} ${i + 1}`}));
+        }
+        const res = await modal(`Câmeras de ${s.name}`, content, {
+            wide: true,
+            actions: [{label: 'Cancelar', value: null}, {
+                label: 'Adicionar câmeras', primary: true, handler: async () => api.post('/api/cameras/bulk', {
+                    server_id: s.id, group_id: groupSel.value ? Number(groupSel.value) : null, channels: collect(),
+                }),
+            }],
+        });
+        if (res) toast(`${res.created} câmera(s) adicionada(s)`, 'success');
+    }
+
+    // ================================================================ câmeras
+    cameraFields() {
+        return [
+            {name: 'server_id', label: 'Servidor', type: 'select', cast: 'int', options: this.servers.map(s => ({value: s.id, label: s.name}))},
+            {name: 'channel', label: 'Canal', type: 'number', min: 0, max: 4096},
+            {name: 'name', label: 'Nome', required: true},
+            {name: 'group_id', label: 'Grupo', type: 'select', cast: 'int',
+                options: [{value: '', label: '(sem grupo)'}, ...this.groups.map(g => ({value: g.id, label: g.name}))]},
+            {name: 'main_path', label: 'RTSP principal (Main-Stream)', full: true,
+                help: 'Vazio = padrão do fabricante. Aceita caminho (/Streaming/Channels/101) ou URL completa.'},
+            {name: 'sub_path', label: 'RTSP secundário (Sub-Stream)', full: true, help: 'Usado nos mosaicos múltiplos.'},
+            {name: 'has_ptz', label: 'Câmera PTZ', type: 'checkbox'},
+            {name: 'has_audio', label: 'Possui áudio', type: 'checkbox'},
+            {name: 'onvif_host', label: 'Host ONVIF da câmera (opcional)', nullable: true,
+                help: 'Preencha se o PTZ for comandado direto na câmera, não pelo NVR.'},
+            {name: 'onvif_port', label: 'Porta ONVIF', type: 'number', min: 1, max: 65535},
+            {name: 'onvif_profile', label: 'ProfileToken ONVIF (opcional)', nullable: true},
+            {name: 'sort_order', label: 'Ordem', type: 'number'},
+            {name: 'enabled', label: 'Habilitada', type: 'checkbox', value: true},
+        ];
+    }
+
+    async renderCameras() {
+        try {
+            this.servers = await api.get('/api/servers');
+            this.groups = await api.get('/api/groups');
+        } catch (e) {
+            return toastError(e);
+        }
+        const filter = h('select', {onchange: () => load()}, h('option', {value: ''}, 'Todos os servidores'),
+            this.servers.map(s => h('option', {value: s.id}, s.name)));
+        const tbody = h('tbody');
+        this.body.append(h('div.section-head', h('h3', 'Câmeras'), filter,
+            h('button.btn.btn-primary', {type: 'button', onclick: () => this.editCamera()}, '+ Nova câmera')),
+        h('table.table', h('thead', h('tr', ['Servidor', 'Canal', 'Nome', 'Grupo', 'PTZ', 'Áudio', 'Stream', 'Ações'].map(t => h('th', t)))), tbody));
+        const load = async () => {
+            const cams = await api.get('/api/cameras' + (filter.value ? `?server_id=${filter.value}` : ''));
+            const srv = Object.fromEntries(this.servers.map(s => [s.id, s.name]));
+            const grp = Object.fromEntries(this.groups.map(g => [g.id, g.name]));
+            fill(tbody, cams.length ? cams.map(c => h('tr', {class: c.enabled ? '' : 'disabled'},
+                h('td', srv[c.server_id] || c.server_id), h('td', String(c.channel)), h('td', c.name),
+                h('td', grp[c.group_id] || '—'), h('td', c.has_ptz ? 'Sim' : '—'), h('td', c.has_audio ? 'Sim' : '—'),
+                h('td.small', c.main_path || c.sub_path ? 'personalizado' : 'padrão'),
+                h('td.actions',
+                    h('button.btn.btn-sm', {type: 'button', onclick: () => this.editCamera(c)}, 'Editar'),
+                    h('button.btn.btn-sm.btn-danger', {type: 'button', onclick: () => this.deleteCamera(c)}, 'Excluir'))))
+                : h('tr', h('td', {colspan: 8}, h('p.muted.pad', 'Nenhuma câmera. Use "Câmeras" na aba Servidores para descobrir/criar canais.'))));
+        };
+        load().catch(toastError);
+    }
+
+    async editCamera(c) {
+        if (!this.servers.length) return toast('Cadastre um servidor primeiro', 'info');
+        const fields = this.cameraFields();
+        const form = buildForm(fields, c || {server_id: this.servers[0].id, channel: 1, enabled: true});
+        const ok = await modal(c ? `Editar câmera ${c.name}` : 'Nova câmera', form, {
+            wide: true,
+            actions: [{label: 'Cancelar', value: null}, {
+                label: 'Salvar', primary: true, handler: async () => {
+                    const d = readForm(form, fields);
+                    d.sort_order = d.sort_order || 0;
+                    if (c) await api.put(`/api/cameras/${c.id}`, d);
+                    else await api.post('/api/cameras', d);
+                    return true;
+                },
+            }],
+        });
+        if (ok) {
+            toast('Câmera salva', 'success');
+            this.show('cameras');
+        }
+    }
+
+    async deleteCamera(c) {
+        if (!await confirmDialog(`Excluir a câmera "${c.name}"?`)) return;
+        try {
+            await api.del(`/api/cameras/${c.id}`);
+            this.show('cameras');
+        } catch (e) {
+            toastError(e);
+        }
+    }
+
+    // ================================================================ grupos
+    async renderGroups() {
+        const tbody = h('tbody');
+        this.body.append(h('div.section-head', h('h3', 'Grupos de câmeras'),
+            h('button.btn.btn-primary', {type: 'button', onclick: () => this.editGroup()}, '+ Novo grupo')),
+        h('p.muted', 'Grupos permitem liberar conjuntos de câmeras (de qualquer servidor) para usuários específicos.'),
+        h('table.table', h('thead', h('tr', ['Nome', 'Descrição', 'Câmeras', 'Ações'].map(t => h('th', t)))), tbody));
+        try {
+            this.groups = await api.get('/api/groups');
+        } catch (e) {
+            return toastError(e);
+        }
+        fill(tbody, this.groups.map(g => h('tr', h('td', g.name), h('td', g.description || '—'), h('td', String(g.cameras)),
+            h('td.actions',
+                h('button.btn.btn-sm', {type: 'button', onclick: () => this.editGroup(g)}, 'Editar'),
+                h('button.btn.btn-sm.btn-danger', {type: 'button', onclick: () => this.deleteGroup(g)}, 'Excluir')))));
+    }
+
+    async editGroup(g) {
+        const fields = [{name: 'name', label: 'Nome', required: true}, {name: 'description', label: 'Descrição', full: true}];
+        const form = buildForm(fields, g || {});
+        const ok = await modal(g ? 'Editar grupo' : 'Novo grupo', form, {
+            actions: [{label: 'Cancelar', value: null}, {
+                label: 'Salvar', primary: true, handler: async () => {
+                    const d = readForm(form, fields);
+                    if (g) await api.put(`/api/groups/${g.id}`, d);
+                    else await api.post('/api/groups', d);
+                    return true;
+                },
+            }],
+        });
+        if (ok) this.show('groups');
+    }
+
+    async deleteGroup(g) {
+        if (!await confirmDialog(`Excluir o grupo "${g.name}"? As câmeras ficarão sem grupo.`)) return;
+        try {
+            await api.del(`/api/groups/${g.id}`);
+            this.show('groups');
+        } catch (e) {
+            toastError(e);
+        }
+    }
+
+    // ================================================================ usuários
+    async renderUsers() {
+        const tbody = h('tbody');
+        this.body.append(h('div.section-head', h('h3', 'Usuários e permissões'),
+            h('button.btn.btn-primary', {type: 'button', onclick: () => this.editUser()}, '+ Novo usuário')),
+        h('p.muted', 'Administradores acessam tudo. Operadores NOC e Visualizadores só enxergam os servidores e grupos liberados.'),
+        h('table.table', h('thead', h('tr', ['Usuário', 'Nome', 'Papel', 'Acesso', 'Último login', 'Status', 'Ações'].map(t => h('th', t)))), tbody));
+        let users;
+        try {
+            [users, this.servers, this.groups] = await Promise.all([api.get('/api/users'), api.get('/api/servers'), api.get('/api/groups')]);
+        } catch (e) {
+            return toastError(e);
+        }
+        fill(tbody, users.map(u => h('tr', {class: u.is_active ? '' : 'disabled'},
+            h('td', h('strong', u.username)), h('td', u.full_name || '—'), h('td', ROLE_LABEL[u.role]),
+            h('td.small', u.role === 'admin' ? 'Total' : `${u.server_ids.length} servidor(es), ${u.group_ids.length} grupo(s)`),
+            h('td', fmtDateTime(u.last_login_at)), h('td', u.is_active ? 'Ativo' : 'Inativo'),
+            h('td.actions',
+                h('button.btn.btn-sm', {type: 'button', onclick: () => this.editUser(u)}, 'Editar'),
+                u.id !== this.me.id ? h('button.btn.btn-sm.btn-danger', {type: 'button', onclick: () => this.deleteUser(u)}, 'Excluir') : null))));
+    }
+
+    async editUser(u) {
+        const fields = [
+            u ? null : {name: 'username', label: 'Usuário (login)', required: true},
+            {name: 'full_name', label: 'Nome completo'},
+            {name: 'role', label: 'Papel', type: 'select', options: Object.entries(ROLE_LABEL).map(([value, label]) => ({value, label}))},
+            {name: 'password', label: u ? 'Nova senha (opcional)' : 'Senha', type: 'password', autocomplete: 'new-password',
+                help: 'Mínimo 10 caracteres combinando maiúsculas, minúsculas, números e símbolos.'},
+            {name: 'must_change_pw', label: 'Exigir troca de senha no próximo login', type: 'checkbox', value: !u},
+            {name: 'is_active', label: 'Ativo', type: 'checkbox', value: true},
+            {type: 'section', label: 'Servidores liberados'},
+            {name: 'server_ids', label: '', type: 'multiselect', full: true, options: this.servers.map(s => ({value: s.id, label: s.name}))},
+            {type: 'section', label: 'Grupos de câmeras liberados'},
+            {name: 'group_ids', label: '', type: 'multiselect', full: true, options: this.groups.map(g => ({value: g.id, label: g.name}))},
+        ].filter(Boolean);
+        const form = buildForm(fields, u || {role: 'operator', server_ids: [], group_ids: []});
+        const ok = await modal(u ? `Editar ${u.username}` : 'Novo usuário', form, {
+            wide: true,
+            actions: [{label: 'Cancelar', value: null}, {
+                label: 'Salvar', primary: true, handler: async () => {
+                    const d = readForm(form, fields);
+                    if (u) {
+                        if (!d.password) delete d.password;
+                        await api.put(`/api/users/${u.id}`, d);
+                    } else await api.post('/api/users', d);
+                    return true;
+                },
+            }],
+        });
+        if (ok) {
+            toast('Usuário salvo', 'success');
+            this.show('users');
+        }
+    }
+
+    async deleteUser(u) {
+        if (!await confirmDialog(`Excluir o usuário "${u.username}"?`)) return;
+        try {
+            await api.del(`/api/users/${u.id}`);
+            this.show('users');
+        } catch (e) {
+            toastError(e);
+        }
+    }
+
+    // ================================================================ auditoria
+    async renderAudit() {
+        const action = h('select',
+            [['', 'Todas as ações'], ['login', 'Logins'], ['server.', 'Servidores'], ['camera.', 'Câmeras'], ['user.', 'Usuários'],
+                ['ptz.', 'Comandos PTZ'], ['export.', 'Exportações'], ['playback.', 'Playback'], ['snapshot', 'Snapshots'],
+                ['layout.', 'Layouts']].map(([v, l]) => h('option', {value: v}, l)));
+        const from = h('input', {type: 'datetime-local'});
+        const to = h('input', {type: 'datetime-local'});
+        const tbody = h('tbody');
+        const info = h('span.muted.small');
+        let offset = 0;
+        const params = () => {
+            const q = new URLSearchParams();
+            if (action.value) q.set('action', action.value);
+            if (from.value) q.set('start', new Date(from.value).toISOString());
+            if (to.value) q.set('end', new Date(to.value).toISOString());
+            return q;
+        };
+        const load = async () => {
+            const q = params();
+            q.set('limit', 100);
+            q.set('offset', offset);
+            try {
+                const r = await api.get('/api/audit?' + q);
+                info.textContent = `${r.total} registro(s) · exibindo ${offset + 1}–${offset + r.items.length}`;
+                fill(tbody, r.items.map(a => h('tr',
+                    h('td.nowrap', fmtDateTime(a.created_at)), h('td', a.username || '—'), h('td', h('code', a.action)),
+                    h('td', a.target_type ? `${a.target_type} #${a.target_id}` : '—'), h('td', a.ip || '—'),
+                    h('td.small.detail', Object.keys(a.detail || {}).length ? JSON.stringify(a.detail) : ''))));
+            } catch (e) {
+                toastError(e);
+            }
+        };
+        this.body.append(h('div.section-head', h('h3', 'Log de auditoria'),
+            action, from, to,
+            h('button.btn', {type: 'button', onclick: () => { offset = 0; load(); }}, 'Filtrar'),
+            h('a.btn', {href: '#', onclick: (e) => { e.preventDefault(); location.href = '/api/audit.csv?' + params(); }}, 'Exportar CSV')),
+        h('table.table', h('thead', h('tr', ['Data/hora', 'Usuário', 'Ação', 'Alvo', 'IP', 'Detalhes'].map(t => h('th', t)))), tbody),
+        h('div.pager', info,
+            h('button.btn.btn-sm', {type: 'button', onclick: () => { offset = Math.max(0, offset - 100); load(); }}, '‹ Anterior'),
+            h('button.btn.btn-sm', {type: 'button', onclick: () => { offset += 100; load(); }}, 'Próxima ›')));
+        load();
+    }
+
+    // ================================================================ sistema
+    async renderSystem() {
+        const box = h('div.cards');
+        this.body.append(h('div.section-head', h('h3', 'Status do sistema')), box);
+        const load = async () => {
+            try {
+                const s = await api.get('/api/system/status');
+                const card = (label, value, cls = '') => h(`div.card${cls}`, h('div.card-value', String(value)), h('div.card-label', label));
+                fill(box, 
+                    card('Servidores', s.servers), card('Online', s.online, '.ok'), card('Latência alta', s.high_latency, '.warn'),
+                    card('Offline', s.offline, '.bad'), card('Câmeras', s.cameras), card('Usuários ativos', s.users),
+                    card('Sessões abertas', s.sessions),
+                    card('Media gateway', s.media_gateway.ok ? `OK · ${s.media_gateway.active}/${s.media_gateway.streams} streams ativos` : 'INDISPONÍVEL',
+                        s.media_gateway.ok ? '.ok' : '.bad'),
+                    card('Versão', s.version));
+            } catch (e) {
+                toastError(e);
+            }
+        };
+        await load();
+        this.refreshTimer = setInterval(load, 10000);
+    }
+}
