@@ -318,3 +318,20 @@ body.kiosk .tile-actions { display: none; }
 }
 .kiosk-msg { margin: auto; text-align: center; max-width: 520px; }
 .kiosk-msg h2 { margin: 12px 0 6px; }
+
+/* ---------------- Domínio & HTTPS ---------------- */
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.tls-panel { max-width: 1040px; background: var(--bg-1); border: 1px solid var(--line); border-radius: 10px; padding: 18px 20px; }
+.tls-panel h3 { margin: 0 0 4px; }
+.tls-panel h4 { margin: 20px 0 8px; }
+.tls-card { border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; margin-top: 12px; }
+.tls-head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; font-size: 15px; }
+.tls-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 24px; font-size: 13px; }
+.tls-sha { color: var(--muted); font-size: 11px; margin-top: 8px; word-break: break-all; }
+.tls-actions { display: flex; gap: 8px; margin-top: 12px; }
+.tls-alert { border: 1px solid var(--warn); color: var(--warn); border-radius: 6px; padding: 8px 12px; margin: 8px 0; }
+.badge-ok { background: rgba(46, 204, 113, .15); color: var(--ok); }
+.badge-warn { background: rgba(241, 196, 15, .15); color: var(--warn); }
+.badge-bad { background: rgba(231, 76, 60, .15); color: var(--bad); }
+.bad-text { color: var(--bad); }
+.form-row small { display: block; margin-top: 4px; font-size: 11px; }

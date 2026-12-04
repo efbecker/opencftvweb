@@ -1,0 +1,12 @@
+[Unit]
+Description=WebCFTV - aplica certificado HTTPS no Apache (auxiliar privilegiado mínimo)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/webcftv-tls process
+# Só precisa escrever no próprio spool, em /etc/webcftv/tls e no site do Apache
+ProtectSystem=strict
+ReadWritePaths=/var/lib/webcftv/tls /etc/webcftv /etc/apache2/sites-available /run
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=true

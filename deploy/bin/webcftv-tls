@@ -1,0 +1,212 @@
+#!/usr/bin/python3
+"""webcftv-tls: auxiliar privilegiado MÍNIMO para trocar o certificado HTTPS do Apache.
+
+Roda como root via systemd (webcftv-tls.path -> webcftv-tls.service), nunca pela API.
+A API (usuário webcftv, sem sudo, NoNewPrivileges) só pode deixar um pedido em
+/var/lib/webcftv/tls/request.json; este programa:
+
+  - lê o pedido sem seguir links simbólicos e com limite de tamanho;
+  - revalida tudo por conta própria (domínio por regex estrita, PEM, chave casa com o certificado);
+  - grava apenas em caminhos fixos (/etc/webcftv/tls/*, site do Apache);
+  - roda `apache2ctl configtest` antes de recarregar e desfaz tudo se falhar;
+  - escreve o resultado em /var/lib/webcftv/tls/result-<id>.json.
+
+Ações: apply {domain, fullchain, key} | reset (volta ao certificado autoassinado da instalação).
+Uso: webcftv-tls process   (chamado pelo systemd ou pelo install.sh)
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+
+E = os.environ.get  # caminhos alteráveis só para testes automatizados
+SPOOL = E("WEBCFTV_TLS_SPOOL", "/var/lib/webcftv/tls")
+TLS_DIR = E("WEBCFTV_TLS_DIR", "/etc/webcftv/tls")
+TEMPLATE = E("WEBCFTV_TLS_TEMPLATE", "/etc/webcftv/apache-site.conf.tpl")
+DEFAULTS = E("WEBCFTV_TLS_DEFAULTS", "/etc/webcftv/tls-default.json")
+SITE = E("WEBCFTV_TLS_SITE", "/etc/apache2/sites-available/webcftv.conf")
+CONFIGTEST = (E("WEBCFTV_TLS_CONFIGTEST") or "apache2ctl configtest").split()
+RELOAD = (E("WEBCFTV_TLS_RELOAD") or "systemctl reload apache2").split()
+
+MAX = 256 * 1024
+DOMAIN_RE = re.compile(r"^(?=.{4,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
+CERT_RE = re.compile(r"^(-----BEGIN CERTIFICATE-----\n[A-Za-z0-9+/=\n]+-----END CERTIFICATE-----\n)+$")
+KEY_RE = re.compile(r"^-----BEGIN PRIVATE KEY-----\n[A-Za-z0-9+/=\n]+-----END PRIVATE KEY-----\n$")
+ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
+
+
+class Fail(Exception):
+    pass
+
+
+def read_request() -> dict | None:
+    path = os.path.join(SPOOL, "request.json")
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None
+    except OSError as e:  # link simbólico (ELOOP) ou similar: descarta sem seguir
+        os.unlink(path)
+        raise Fail(f"pedido recusado: {e.strerror}") from e
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > MAX:
+            raise Fail("pedido inválido (não é arquivo comum ou é grande demais)")
+        data = os.read(fd, MAX + 1)
+    finally:
+        os.close(fd)
+        os.unlink(path)  # consome o pedido sempre (evita laço no .path)
+    req = json.loads(data.decode())
+    if not isinstance(req, dict):
+        raise Fail("pedido inválido")
+    return req
+
+
+def write_result(req_id: str, ok: bool, message: str) -> None:
+    if not ID_RE.match(req_id or ""):
+        return
+    path = os.path.join(SPOOL, f"result-{req_id}.json")
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+    # O_EXCL + O_NOFOLLOW: nunca escreve através de um link plantado no diretório
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+    with os.fdopen(fd, "w") as f:
+        json.dump({"id": req_id, "ok": ok, "message": message, "at": int(time.time())}, f)
+
+
+def run(cmd, data: str | None = None) -> subprocess.CompletedProcess:
+    return subprocess.run(cmd, input=data, capture_output=True, text=True, timeout=60)
+
+
+def pubkey_of_cert(pem: str) -> str:
+    first = pem.split("-----END CERTIFICATE-----")[0] + "-----END CERTIFICATE-----\n"
+    r = run(["openssl", "x509", "-noout", "-pubkey"], first)
+    if r.returncode:
+        raise Fail("certificado ilegível pelo openssl")
+    return r.stdout
+
+
+def pubkey_of_key(pem: str) -> str:
+    r = run(["openssl", "pkey", "-pubout"], pem)
+    if r.returncode:
+        raise Fail("chave privada ilegível pelo openssl")
+    return r.stdout
+
+
+def render(domain: str, cert: str, key: str, redirect_host: str) -> str:
+    with open(TEMPLATE, encoding="utf-8") as f:
+        tpl = f.read()
+    return (tpl.replace("__DOMAIN__", domain).replace("__SSL_CERT__", cert).replace("__SSL_KEY__", key)
+               .replace("__REDIRECT_HOST__", redirect_host))
+
+
+def atomic_write(path: str, content: str, mode: int) -> None:
+    d = os.path.dirname(path)
+    fd, tmp = tempfile.mkstemp(dir=d, prefix=".webcftv-")
+    with os.fdopen(fd, "w") as f:
+        f.write(content)
+    os.chmod(tmp, mode)
+    os.replace(tmp, path)
+
+
+def switch(files: dict[str, tuple[str | None, int]]) -> str:
+    """Troca os arquivos, testa o Apache e recarrega. Desfaz tudo se o configtest falhar."""
+    backup = {}
+    for path in files:
+        backup[path] = open(path, encoding="utf-8").read() if os.path.exists(path) else None
+    try:
+        for path, (content, mode) in files.items():
+            if content is None:
+                if os.path.exists(path):
+                    os.unlink(path)
+            else:
+                atomic_write(path, content, mode)
+        t = run(CONFIGTEST)
+        if t.returncode:
+            raise Fail("configtest do Apache falhou: " + (t.stderr or t.stdout).strip()[-400:])
+        r = run(RELOAD)
+        if r.returncode:
+            raise Fail("falha ao recarregar o Apache: " + (r.stderr or r.stdout).strip()[-400:])
+    except Exception:
+        for path, old in backup.items():
+            if old is None:
+                if os.path.exists(path):
+                    os.unlink(path)
+            else:
+                atomic_write(path, old, 0o600 if path.endswith("privkey.pem") else 0o644)
+        run(RELOAD)
+        raise
+    return "ok"
+
+
+def apply(req: dict) -> str:
+    domain = str(req.get("domain", "")).lower()
+    chain = str(req.get("fullchain", "")).replace("\r\n", "\n")
+    key = str(req.get("key", "")).replace("\r\n", "\n")
+    if not DOMAIN_RE.match(domain):
+        raise Fail("domínio inválido")
+    if not CERT_RE.match(chain) or not KEY_RE.match(key):
+        raise Fail("certificado/chave fora do formato PEM esperado")
+    if pubkey_of_cert(chain) != pubkey_of_key(key):
+        raise Fail("a chave privada não corresponde ao certificado")
+    os.makedirs(TLS_DIR, mode=0o750, exist_ok=True)
+    os.chmod(TLS_DIR, 0o750)
+    cert_path, key_path = os.path.join(TLS_DIR, "fullchain.pem"), os.path.join(TLS_DIR, "privkey.pem")
+    switch({
+        cert_path: (chain, 0o644),
+        key_path: (key, 0o600),
+        os.path.join(TLS_DIR, "state.json"): (json.dumps({"domain": domain}), 0o644),
+        SITE: (render(domain, cert_path, key_path, domain), 0o644),
+    })
+    return f"HTTPS ativo para {domain}"
+
+
+def reset(_req: dict) -> str:
+    with open(DEFAULTS, encoding="utf-8") as f:
+        d = json.load(f)
+    switch({
+        os.path.join(TLS_DIR, "fullchain.pem"): (None, 0),
+        os.path.join(TLS_DIR, "privkey.pem"): (None, 0),
+        os.path.join(TLS_DIR, "state.json"): (None, 0),
+        SITE: (render(d["domain"], d["cert"], d["key"], "%{HTTP_HOST}"), 0o644),
+    })
+    return "Voltou ao certificado autoassinado da instalação"
+
+
+def main() -> int:
+    if len(sys.argv) != 2 or sys.argv[1] != "process":
+        print(__doc__)
+        return 2
+    os.umask(0o022)
+    try:
+        req = read_request()
+    except Exception as e:  # noqa: BLE001
+        print(f"pedido descartado: {e}", file=sys.stderr)
+        return 1
+    if req is None:
+        return 0
+    rid = str(req.get("id", ""))
+    try:
+        action = {"apply": apply, "reset": reset}.get(req.get("action"))
+        if not action:
+            raise Fail("ação desconhecida")
+        msg = action(req)
+        write_result(rid, True, msg)
+        print(msg)
+        return 0
+    except Exception as e:  # noqa: BLE001
+        write_result(rid, False, str(e))
+        print(f"falhou: {e}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

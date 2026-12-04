@@ -193,3 +193,45 @@ def test_kiosk_links(client):
         "name": "TV 2", "layout_ids": [lid], "allowed_cidrs": ["10.20.0.0/24"]}).json()["url"]
     client.cookies.clear()
     assert client.post("/api/kiosk/session", json={"token": url2.split("#")[1]}).status_code == 403
+
+
+def test_tls_upload_flow(client, monkeypatch):
+    from app.routers import tls as tls_router
+    from tests.test_tls import make_chain
+    calls = []
+
+    async def fake_helper(action, **payload):
+        calls.append((action, payload))
+        if payload.get("domain") == "falha.armazem.cloud":
+            raise tls_router.HelperError("configtest do Apache falhou: teste")
+        return "ok"
+    monkeypatch.setattr(tls_router, "run_helper", fake_helper)
+
+    login(client, "admin", "Admin@12345")
+    assert client.get("/api/system/tls").json()["active"] is False
+    leaf, key, ca = make_chain()
+    bad = client.post("/api/system/tls", headers=H, json={"domain": "cftv.outro.com", "certificate": leaf,
+                                                          "private_key": key})
+    assert bad.status_code == 400 and "não cobre" in bad.json()["detail"] and not calls
+    r = client.post("/api/system/tls", headers=H, json={"domain": "cftv.armazem.cloud", "certificate": leaf,
+                                                        "private_key": key, "chain": ca})
+    assert r.status_code == 200, r.text
+    st = client.get("/api/system/tls").json()
+    assert st["active"] and st["domain"] == "cftv.armazem.cloud" and st["chain_count"] == 2
+    assert st["uploaded_by"] == "admin" and "fullchain_pem" not in st and "key_enc" not in st
+    assert calls[-1][0] == "apply" and "PRIVATE KEY" in calls[-1][1]["key"]
+
+    # falha no Apache: o certificado anterior continua valendo no banco
+    r = client.post("/api/system/tls", headers=H, json={"domain": "falha.armazem.cloud", "certificate": leaf,
+                                                        "private_key": key})
+    assert r.status_code == 502 and "configtest" in r.json()["detail"]
+    assert client.get("/api/system/tls").json()["domain"] == "cftv.armazem.cloud"
+
+    assert client.post("/api/system/tls/reapply", headers=H).status_code == 200
+    assert client.delete("/api/system/tls", headers=H).status_code == 200
+    assert calls[-1][0] == "reset" and client.get("/api/system/tls").json()["active"] is False
+    actions = {a["action"] for a in client.get("/api/audit").json()["items"]}
+    assert {"tls.apply", "tls.apply_failed", "tls.reapply", "tls.remove"} <= actions
+
+    login(client, "op1", "Operador@123")
+    assert client.get("/api/system/tls").status_code == 403

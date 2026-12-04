@@ -198,6 +198,29 @@ CREATE TABLE IF NOT EXISTS kiosk_links (
 );
 
 -- ---------------------------------------------------------------------
+-- Domínio & HTTPS (linha única). A chave privada fica cifrada (Fernet).
+-- ---------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS tls_settings (
+    id             SMALLINT     PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+    domain         VARCHAR(253) NOT NULL,
+    fullchain_pem  TEXT         NOT NULL,
+    key_enc        TEXT         NOT NULL,
+    chain_count    INTEGER      NOT NULL,
+    issuer         TEXT         NOT NULL,
+    subject        TEXT         NOT NULL,
+    names          TEXT[]       NOT NULL,
+    not_before     TIMESTAMPTZ  NOT NULL,
+    not_after      TIMESTAMPTZ  NOT NULL,
+    sha256         VARCHAR(95)  NOT NULL,
+    uploaded_by    VARCHAR(64),
+    uploaded_at    TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    active         BOOLEAN      NOT NULL DEFAULT TRUE,
+    last_apply_ok  BOOLEAN,
+    last_apply_msg TEXT,
+    last_apply_at  TIMESTAMPTZ
+);
+
+-- ---------------------------------------------------------------------
 -- Sessões de playback (streams temporários no go2rtc)
 -- ---------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS playback_sessions (

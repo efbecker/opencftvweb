@@ -67,6 +67,28 @@ async def _rotate(old_key: str) -> None:
     print(f"{len(rows)} servidores recriptografados")
 
 
+async def _tls_export(spool: str) -> None:
+    """Reinstalação: deixa no spool o pedido para reaplicar o certificado salvo no banco."""
+    import json
+    import os
+
+    from .security import decrypt
+    await db.connect()
+    try:
+        row = await db.pool().fetchrow("SELECT domain, fullchain_pem, key_enc FROM tls_settings WHERE id=1 AND active")
+    except Exception:  # noqa: BLE001 - tabela ainda não existe
+        row = None
+    await db.close()
+    if not row:
+        return
+    tmp = os.path.join(spool, ".req-restore")
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump({"id": "restore-install", "action": "apply", "domain": row["domain"],
+                   "fullchain": row["fullchain_pem"], "key": decrypt(row["key_enc"])}, f)
+    os.replace(tmp, os.path.join(spool, "request.json"))
+    print(row["domain"])
+
+
 def main() -> None:
     p = argparse.ArgumentParser(prog="webcftv")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -79,6 +101,8 @@ def main() -> None:
     a.add_argument("--force", action="store_true")
     r = sub.add_parser("rotate-fernet")
     r.add_argument("--old-key", required=True)
+    t = sub.add_parser("tls-export")
+    t.add_argument("--spool", default="/var/lib/webcftv/tls")
     args = p.parse_args()
     if args.cmd == "gen-keys":
         print(f"WEBCFTV_JWT_SECRET={secrets.token_urlsafe(48)}")
@@ -89,6 +113,8 @@ def main() -> None:
         asyncio.run(_create_admin(args.username, args.password, args.force))
     elif args.cmd == "rotate-fernet":
         asyncio.run(_rotate(args.old_key))
+    elif args.cmd == "tls-export":
+        asyncio.run(_tls_export(args.spool))
     else:
         sys.exit(2)
 

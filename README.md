@@ -187,6 +187,18 @@ certificados são preservados.
 
 ### HTTPS com certificado válido
 
+**Pela interface (recomendado):** Administração → **Domínio & HTTPS**. Informe o domínio, envie o certificado
+(PEM/CRT, pode ser fullchain), a chave privada sem senha e, se precisar, a cadeia intermediária. O WebCFTV valida
+(chave × certificado, domínio coberto pelo SAN/curinga, validade), grava no banco (chave cifrada), ajusta o
+`ServerName`, redireciona HTTP → `https://domínio` e recarrega o Apache após `apache2ctl configtest`
+(desfaz tudo se o teste falhar). Numa reinstalação com o mesmo banco, o certificado volta sozinho.
+
+Segurança: a API continua sem privilégios (sem sudo, `NoNewPrivileges`). Ela só deixa um pedido em
+`/var/lib/webcftv/tls/`; o `webcftv-tls.path` aciona o auxiliar `/usr/local/sbin/webcftv-tls` (root), que revalida
+tudo e grava apenas em `/etc/webcftv/tls/` e no site do Apache. Toda troca fica na auditoria (`tls.*`).
+
+**Por linha de comando (Let's Encrypt):**
+
 ```bash
 apt install certbot python3-certbot-apache
 certbot certonly --webroot -w /var/www/webcftv -d cftv.suaempresa.com.br
