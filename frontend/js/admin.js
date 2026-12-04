@@ -62,7 +62,8 @@ export class AdminView {
             {type: 'section', label: 'Identificação'},
             {name: 'name', label: 'Nome do servidor', required: true, placeholder: 'CFTV03'},
             {name: 'vendor', label: 'Fabricante / protocolo', type: 'select',
-                options: this.vendors.map(v => ({value: v.id, label: v.label}))},
+                options: this.vendors.map(v => ({value: v.id, label: v.label})),
+                help: 'Digifort: API 8601 e RTSP do "Servidor RTSP" (a 8600 é a porta do cliente legado).'},
             {name: 'description', label: 'Descrição', full: true},
             {name: 'location', label: 'Localidade'},
             {name: 'timezone', label: 'Fuso horário do NVR', type: 'select', options: TZS.map(t => ({value: t, label: t})),
@@ -94,6 +95,7 @@ export class AdminView {
     async renderServers() {
         const tbody = h('tbody');
         this.body.append(h('div.section-head', h('h3', 'Servidores CFTV'),
+            h('button.btn', {type: 'button', title: 'Procurar câmeras/NVRs ONVIF na rede', onclick: () => this.scanNetwork()}, '🔍 Procurar na rede'),
             h('button.btn.btn-primary', {type: 'button', onclick: () => this.editServer()}, '+ Novo servidor')),
         h('table.table', h('thead', h('tr', ['Status', 'Nome', 'Endereço', 'API/RTSP', 'Fabricante', 'Conexão', 'Localidade', 'Ações'].map(t => h('th', t)))), tbody));
         const load = async () => {
@@ -112,7 +114,7 @@ export class AdminView {
                 h('td', s.location || '—'),
                 h('td.actions',
                     h('button.btn.btn-sm', {type: 'button', title: 'Testar conexão agora', onclick: () => this.checkServer(s)}, 'Testar'),
-                    h('button.btn.btn-sm', {type: 'button', onclick: () => this.discover(s)}, 'Câmeras'),
+                    h('button.btn.btn-sm', {type: 'button', title: 'Lista os canais do equipamento (API do fabricante ou ONVIF) e importa em lote', onclick: () => this.discover(s)}, '🔍 Descobrir câmeras'),
                     h('button.btn.btn-sm', {type: 'button', onclick: () => this.editServer(s)}, 'Editar'),
                     h('button.btn.btn-sm.btn-danger', {type: 'button', onclick: () => this.deleteServer(s)}, 'Excluir'))))
                 : h('tr', h('td', {colspan: 8}, h('p.muted.pad', 'Nenhum servidor cadastrado. Clique em "+ Novo servidor".'))));
@@ -121,9 +123,10 @@ export class AdminView {
         this.refreshTimer = setInterval(load, 15000);
     }
 
-    async editServer(s) {
+    async editServer(s, prefill = null) {
         const fields = this.serverFields(Boolean(s));
-        const values = s ? {...s, username: '', password: ''} : {vendor: 'generic', timezone: 'America/Sao_Paulo'};
+        const values = s ? {...s, username: '', password: ''}
+            : {vendor: 'generic', timezone: 'America/Sao_Paulo', ...(prefill || {})};
         const form = buildForm(fields, values);
         const ok = await modal(s ? `Editar servidor ${s.name}` : 'Novo servidor CFTV', form, {
             wide: true,
@@ -145,7 +148,52 @@ export class AdminView {
         if (ok) {
             toast('Servidor salvo', 'success');
             this.show('servers');
+            // servidor novo: já procura as câmeras dele
+            if (!s && ok.id) this.discover({id: ok.id, name: ok.name});
         }
+    }
+
+    /** Varredura WS-Discovery (ONVIF) para encontrar NVRs e câmeras na rede. */
+    async scanNetwork() {
+        const cidr = h('input', {type: 'text', placeholder: 'ex.: 192.168.10.0/24 (vazio = rede local do servidor)'});
+        const results = h('div.scan-results', h('p.muted',
+            'Sem faixa, a busca usa multicast e só encontra equipamentos no mesmo segmento de rede do servidor WebCFTV. ' +
+            'Para redes roteadas ou VPN, informe a faixa (até /22).'));
+        const run = async () => {
+            fill(results, h('p.muted', 'Procurando… (alguns segundos)'));
+            let found;
+            try {
+                found = await api.post('/api/servers/scan', {cidr: cidr.value.trim() || null});
+            } catch (e) {
+                fill(results, h('p.error', e.message));
+                return false;
+            }
+            if (!found.length) {
+                fill(results, h('p.muted', 'Nenhum equipamento ONVIF respondeu. Verifique se o ONVIF está habilitado nos ' +
+                    'equipamentos e se a porta UDP 3702 não está bloqueada. Você ainda pode cadastrar manualmente.'));
+                return false;
+            }
+            fill(results, h('table.table', h('thead', h('tr', ['IP', 'Porta', 'Nome / modelo', 'Fabricante', ''].map(t => h('th', t)))),
+                h('tbody', found.map(f => h('tr',
+                    h('td', f.ip), h('td', String(f.port)),
+                    h('td', [f.name, f.hardware].filter(Boolean).join(' · ') || '—'),
+                    h('td', (this.vendors.find(v => v.id === f.vendor) || {}).label || f.vendor),
+                    h('td.actions', f.registered ? h('span.muted.small', 'já cadastrado') : h('button.btn.btn-sm.btn-primary', {
+                        type: 'button', onclick: () => {
+                            document.querySelector('.modal-overlay')?.remove();
+                            this.editServer(null, {
+                                name: (f.name || f.ip).slice(0, 64), host: f.ip, vendor: f.vendor,
+                                api_port: f.port, onvif_port: f.port, location: f.location || '',
+                            });
+                        },
+                    }, 'Adicionar')))))));
+            return false;
+        };
+        await modal('Procurar equipamentos na rede (ONVIF)', h('div',
+            h('div.form-row', h('label', 'Faixa de IPs (opcional)'), cidr), results), {
+            wide: true,
+            actions: [{label: 'Fechar', value: null}, {label: 'Procurar', primary: true, handler: run}],
+        });
     }
 
     async checkServer(s) {
@@ -186,12 +234,22 @@ export class AdminView {
             const rows = channels.map(c => {
                 const chk = h('input', {type: 'checkbox', checked: !c.exists, disabled: c.exists});
                 const name = h('input', {type: 'text', value: c.name});
-                return {c, chk, name, el: h('tr', h('td', chk), h('td', String(c.channel)), h('td', name), h('td', c.exists ? 'já cadastrada' : ''))};
+                const info = [c.detail, c.has_ptz ? 'PTZ' : '', c.sub_path ? 'main + sub' : (c.main_path ? 'main' : '')]
+                    .filter(Boolean).join(' · ');
+                return {c, chk, name, el: h('tr', h('td', chk), h('td', String(c.channel)), h('td', name),
+                    h('td.small.muted', info), h('td', c.exists ? 'já cadastrada' : ''))};
             });
+            const all = h('input', {type: 'checkbox', checked: true, title: 'Marcar/desmarcar todas', onchange: (e) => {
+                rows.forEach(r => { if (!r.c.exists) r.chk.checked = e.target.checked; });
+            }});
             content = h('div', h('p', `${channels.length} canal(is) encontrados no equipamento.`),
                 h('div.form-row', h('label', 'Grupo'), groupSel),
-                h('table.table', h('thead', h('tr', ['', 'Canal', 'Nome', ''].map(t => h('th', t)))), h('tbody', rows.map(r => r.el))));
-            collect = () => rows.filter(r => r.chk.checked && !r.c.exists).map(r => ({channel: r.c.channel, name: r.name.value}));
+                h('table.table', h('thead', h('tr', h('th', all), ['Canal', 'Nome', 'Detalhes', ''].map(t => h('th', t)))),
+                    h('tbody', rows.map(r => r.el))));
+            collect = () => rows.filter(r => r.chk.checked && !r.c.exists).map(r => ({
+                channel: r.c.channel, name: r.name.value, main_path: r.c.main_path || '', sub_path: r.c.sub_path || '',
+                has_ptz: Boolean(r.c.has_ptz), onvif_profile: r.c.onvif_profile || null,
+            }));
         } else {
             const count = h('input', {type: 'number', min: 1, max: 256, value: 4});
             const prefix = h('input', {type: 'text', value: 'Câmera'});
@@ -211,7 +269,10 @@ export class AdminView {
                 }),
             }],
         });
-        if (res) toast(`${res.created} câmera(s) adicionada(s)`, 'success');
+        if (res) {
+            toast(`${res.created} câmera(s) adicionada(s). Elas já aparecem na árvore do Ao Vivo.`, 'success');
+            if (this.tab === 'cameras') this.show('cameras');
+        }
     }
 
     // ================================================================ câmeras

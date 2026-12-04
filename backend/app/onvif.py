@@ -133,6 +133,41 @@ class OnvifClient:
                     return p
         return caps.profiles[0]
 
+    async def stream_uri(self, token: str) -> str:
+        caps = await self.caps()
+        root = await self._call(caps.media, f"""<trt:GetStreamUri xmlns:trt="{NS['trt']}">
+<trt:StreamSetup><tt:Stream>RTP-Unicast</tt:Stream><tt:Transport><tt:Protocol>RTSP</tt:Protocol></tt:Transport></trt:StreamSetup>
+<trt:ProfileToken>{_esc(token)}</trt:ProfileToken></trt:GetStreamUri>""")
+        uri = root.find(".//tt:Uri", NS)
+        if uri is None or not uri.text:
+            raise OnvifError(f"Sem URI RTSP para o perfil {token}")
+        return uri.text.strip()
+
+    async def discover_channels(self) -> list[dict]:
+        """Agrupa os perfis por fonte de vídeo (canal): 1º perfil = main, 2º = sub."""
+        caps = await self.caps()
+        by_source: dict[str, list[dict]] = {}
+        for p in caps.profiles:
+            by_source.setdefault(p["source"] or p["token"], []).append(p)
+        out = []
+        for idx, (_src, profs) in enumerate(by_source.items(), start=1):
+            main = profs[0]
+            sub = profs[1] if len(profs) > 1 else None
+            main_uri = await self.stream_uri(main["token"])
+            sub_uri = await self.stream_uri(sub["token"]) if sub else ""
+            out.append({"channel": idx, "name": main["name"] or f"Canal {idx}",
+                        "main_path": self._fix_host(main_uri), "sub_path": self._fix_host(sub_uri) if sub_uri else "",
+                        "has_ptz": any(p["has_ptz"] for p in profs), "onvif_profile": main["token"]})
+        return out
+
+    def _fix_host(self, uri: str) -> str:
+        """Remove credenciais e troca o host pelo configurado (equipamentos atrás de NAT/VPN
+        costumam anunciar o IP interno). A porta anunciada é mantida."""
+        m = re.match(r"^(rtsps?://)(?:[^@/]*@)?([^/:]+|\[[^\]]+\])(:\d+)?(.*)$", uri)
+        if not m:
+            return uri
+        return f"{m.group(1)}{self.host}{m.group(3) or ''}{m.group(4)}"
+
     async def _ptz_url(self) -> str:
         caps = await self.caps()
         if not caps.ptz:

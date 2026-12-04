@@ -235,7 +235,14 @@ banco não podem ser lidas.
   **Auto-Conectar:** os players reconectam sozinhos quando o stream cai.
 - **Healthcheck** a cada 15 s no worker: RTSP `OPTIONS` + TCP na porta de API. Os estados são `Online`, `Offline` e
   `Latência Alta` (padrão: acima de 150 ms na LAN e 400 ms na WAN), com histórico em `server_status_log`.
-- **Descoberta de canais** pela ISAPI (Hikvision) ou pela CGI (Dahua/Intelbras), ou criação em lote manual.
+- **Descoberta automática:**
+  - **Procurar na rede** (aba Servidores): varredura ONVIF **WS-Discovery**. Sem faixa, usa multicast e só alcança o mesmo
+    segmento de rede. Com uma faixa (ex.: `192.168.10.0/24`, até /22), envia probes unicast para a porta UDP 3702 e
+    funciona por roteador ou VPN. Cada equipamento encontrado pode ser adicionado como servidor com um clique.
+  - **Descobrir câmeras** (por servidor): lista os canais pela API do fabricante (Hikvision ISAPI, Dahua/Intelbras CGI,
+    Digifort `GetCameras`) ou por **ONVIF** (`GetProfiles` + `GetStreamUri`: um canal por fonte de vídeo, 1º perfil = main,
+    2º = sub, PTZ detectado) e importa em lote com nomes, URLs RTSP e grupo. Quando a API do fabricante falha, o sistema
+    tenta ONVIF. Um servidor recém-cadastrado já abre a descoberta automaticamente.
 
 ### B. Ao vivo e Matriz Virtual
 - Mosaicos `1x1`, `2x2`, `3x3`, `4x4`, `1+5` e `1+7` (atalhos `Alt+1/2/3/4/5/7`).
@@ -289,21 +296,28 @@ banco não podem ser lidas.
 
 ## 5. Compatibilidade de fabricantes e limitações conhecidas
 
-| Recurso | Genérico (RTSP/ONVIF) | Hikvision (ISAPI) | Dahua / Intelbras (CGI) |
-|---|---|---|---|
-| Ao vivo (main/sub) | ✓ (caminhos RTSP informados por câmera) | ✓ (`/Streaming/Channels/N01` e `N02`) | ✓ (`/cam/realmonitor`) |
-| Descoberta de canais | – (criação em lote) | ✓ | ✓ |
-| PTZ | ✓ ONVIF | ✓ ISAPI, com fallback ONVIF | ✓ `ptz.cgi`, com fallback ONVIF |
-| Busca de gravações e eventos | ✗ | ✓ | ✓ |
-| Playback e exportação MP4 | ✗ | ✓ | ✓ |
+| Recurso | Genérico (RTSP/ONVIF) | Hikvision (ISAPI) | Dahua / Intelbras (CGI) | Digifort |
+|---|---|---|---|---|
+| Ao vivo (main/sub) | ✓ (URLs via ONVIF ou informadas) | ✓ (`/Streaming/Channels/N01` e `N02`) | ✓ (`/cam/realmonitor`) | ✓ (Servidor RTSP do Digifort) |
+| Descoberta de canais | ✓ ONVIF | ✓ ISAPI, com fallback ONVIF | ✓ CGI, com fallback ONVIF | ✓ API HTTP (`GetCameras`) |
+| PTZ | ✓ ONVIF | ✓ ISAPI, com fallback ONVIF | ✓ `ptz.cgi`, com fallback ONVIF | ONVIF direto na câmera |
+| Busca de gravações e eventos | ✗ | ✓ | ✓ | ✗ (a fazer) |
+| Playback e exportação MP4 | ✗ | ✓ | ✓ | ✗ (a fazer) |
+
+**Digifort:** a porta **8600** é a do protocolo proprietário cliente/servidor do Digifort e **não** é usada pelo WebCFTV.
+Cadastre o servidor com fabricante *Digifort*, **porta de API = 8601** (API HTTP do Digifort) e **porta RTSP** igual à
+configurada em *Administração → Servidor RTSP* no Digifort, que precisa estar habilitado. O vídeo é lido de
+`rtsp://servidor:porta/Interface/Cameras/Media?Camera=NOME`. Para PTZ, informe o host ONVIF da própria câmera no cadastro
+dela.
 
 O que é preciso saber, sem rodeios:
 
 - **Playback depende da API de cada fabricante.** Estão implementados Hikvision (ISAPI `ContentMgmt/search` +
   `/Streaming/tracks`) e Dahua/Intelbras (`mediaFileFind.cgi` + `/cam/playback`), escritos a partir da documentação pública
   desses protocolos. **Ainda não foram validados contra equipamentos reais neste projeto.** Firmwares variam, então teste
-  com o seu NVR. Para outros VMS (por exemplo Digifort, Milestone ou o servidor da porta 8600 do cliente legado) é preciso
-  escrever um driver em `backend/app/drivers/`. A interface (`search`, `playback_url`, `ptz_*`, `discover`) é pequena e está
+  com o seu NVR. Para outros VMS (por exemplo Milestone, ou o playback do Digifort) é preciso
+  escrever um driver em `backend/app/drivers/`. O
+  driver Digifort já faz ao vivo e descoberta, mas ainda não faz playback. A interface (`search`, `playback_url`, `ptz_*`, `discover`) é pequena e está
   documentada em `drivers/base.py`.
 - **Velocidades 2x, 4x e 8x** usam `playbackRate` no navegador. Como o NVR envia a gravação por RTSP em tempo real, acima de
   1x o buffer esvazia e o vídeo passa a alternar entre avançar e esperar. O comando nativo de velocidade do NVR (cabeçalho
