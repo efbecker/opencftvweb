@@ -51,7 +51,12 @@ async def _ldap_login(cfg, maps, username: str, password: str, ip) -> tuple[bool
     except LdapError as e:
         logging.getLogger("webcftv.ldap").warning("AD indisponível: %s", e)
         return False, None, {"error": str(e)[:300], "status": 503}
+    fixed = await db.pool().fetchval(
+        "SELECT role::text FROM users WHERE lower(username)=$1 AND auth_source='ldap' AND NOT role_from_groups",
+        u.username)
     d = ldap_decide(u.groups, maps, cfg.default_role)
+    if fixed:  # pré-cadastrado com perfil fixo: entra mesmo sem grupo mapeado
+        d.role, d.matched = fixed, ["(perfil fixo do cadastro)"]
     if d.role is None:
         return False, None, {"error": "Seu usuário do AD não pertence a nenhum grupo com acesso ao WebCFTV",
                              "status": 403, "groups": len(u.groups)}

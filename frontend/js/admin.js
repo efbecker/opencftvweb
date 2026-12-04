@@ -443,7 +443,9 @@ export class AdminView {
             return toastError(e);
         }
         fill(tbody, users.map(u => h('tr', {class: u.is_active ? '' : 'disabled'},
-            h('td', h('strong', u.username), u.auth_source === 'ldap' ? h('span.badge.badge-ad', {title: 'Usuário do Active Directory'}, 'AD') : null), h('td', u.full_name || '—'), h('td', ROLE_LABEL[u.role]),
+            h('td', h('strong', u.username), u.auth_source === 'ldap'
+                ? h('span.badge.badge-ad', {title: u.role_from_groups ? 'Active Directory: perfil pelos grupos' : 'Active Directory: perfil fixo'}, u.role_from_groups ? 'AD' : 'AD · fixo')
+                : h('span.badge.badge-local', {title: 'Senha local do WebCFTV'}, 'Local')), h('td', u.full_name || '—'), h('td', ROLE_LABEL[u.role]),
             h('td.small', u.role === 'admin' ? 'Total' : `${u.server_ids.length} servidor(es), ${u.group_ids.length} grupo(s)`),
             h('td', fmtDateTime(u.last_login_at)), h('td', u.is_active ? 'Ativo' : 'Inativo'),
             h('td.actions',
@@ -452,28 +454,86 @@ export class AdminView {
     }
 
     async editUser(u) {
+        const isAd = u && u.auth_source === 'ldap';
         const fields = [
-            u ? null : {name: 'username', label: 'Usuário (login)', required: true},
+            {name: 'auth_source', label: 'Origem da senha', type: 'select', full: true, options: [
+                {value: 'local', label: 'Local (senha do WebCFTV)'},
+                {value: 'ldap', label: 'Active Directory (senha do domínio)'}]},
+            u ? null : {name: 'username', label: 'Usuário (login)', required: true,
+                help: 'Para o AD, use o login do domínio (sAMAccountName), ex.: joao.silva'},
             {name: 'full_name', label: 'Nome completo'},
+            {name: 'role_from_groups', label: 'Perfil e escopo pelos grupos do AD (sobrescreve o que está abaixo a cada login)', type: 'checkbox', full: true,
+                help: 'Desmarcado = perfil fixo: o AD só confere a senha e vale o perfil/escopo definidos aqui, mesmo sem grupo mapeado.'},
             {name: 'role', label: 'Papel', type: 'select', options: Object.entries(ROLE_LABEL).map(([value, label]) => ({value, label}))},
-            u && u.auth_source === 'ldap' ? {type: 'section', label: 'Usuário do Active Directory: senha do AD; perfil e escopo são recalculados pelos grupos a cada login.'} : null,
-            u && u.auth_source === 'ldap' ? null : {name: 'password', label: u ? 'Nova senha (opcional)' : 'Senha', type: 'password', autocomplete: 'new-password',
+            {name: 'password', label: u ? (isAd ? 'Senha local' : 'Nova senha (opcional)') : 'Senha inicial', type: 'password', autocomplete: 'new-password',
                 help: 'Mínimo 10 caracteres combinando maiúsculas, minúsculas, números e símbolos.'},
-            u && u.auth_source === 'ldap' ? null : {name: 'must_change_pw', label: 'Exigir troca de senha no próximo login', type: 'checkbox', value: !u},
+            {name: 'must_change_pw', label: 'Pedir para trocar a senha no próximo login', type: 'checkbox', value: !u},
             {name: 'is_active', label: 'Ativo', type: 'checkbox', value: true},
             {type: 'section', label: 'Servidores liberados'},
             {name: 'server_ids', label: '', type: 'multiselect', full: true, options: this.servers.map(s => ({value: s.id, label: s.name}))},
             {type: 'section', label: 'Grupos de câmeras liberados'},
             {name: 'group_ids', label: '', type: 'multiselect', full: true, options: this.groups.map(g => ({value: g.id, label: g.name}))},
         ].filter(Boolean);
-        const form = buildForm(fields, u || {role: 'operator', server_ids: [], group_ids: []});
+        const form = buildForm(fields, u ? {...u, role_from_groups: isAd ? u.role_from_groups : false}
+            : {auth_source: 'local', role: 'operator', server_ids: [], group_ids: [], role_from_groups: false});
+        const rowOf = (name) => form.querySelector('#f_' + name).closest('.form-row');
+        const src = form.querySelector('#f_auth_source');
+        const adInfo = h('div.form-row.full.ad-check');
+        if (!u) {
+            const check = h('button.btn.btn-sm', {type: 'button', onclick: async () => {
+                const name = form.querySelector('#f_username').value.trim();
+                if (!name) return toast('Informe o usuário', 'info');
+                check.disabled = true;
+                try {
+                    const r = await api.post('/api/ldap/lookup', {username: name});
+                    const fn = form.querySelector('#f_full_name');
+                    if (!fn.value) fn.value = r.display_name;
+                    form.querySelector('#f_username').value = r.username;
+                    fill(adInfo, h('span.ok-text', `✔ Encontrado no AD: ${r.display_name} · ${r.groups.length} grupo(s) · ` +
+                        (r.role ? `pelos grupos seria ${ROLE_LABEL[r.role]}` : 'nenhum grupo mapeado')));
+                } catch (e) {
+                    fill(adInfo, h('span.bad-text', `✖ ${e.message}`));
+                } finally {
+                    check.disabled = false;
+                }
+            }}, '🔍 Verificar no AD');
+            rowOf('username').append(check);
+        }
+        rowOf('full_name').after(adInfo);
+        const sync = () => {
+            const ad = src.value === 'ldap';
+            const fromGroups = form.querySelector('#f_role_from_groups').checked;
+            rowOf('role_from_groups').hidden = !ad;
+            adInfo.hidden = !ad;
+            // AD -> Local exige definir uma senha; nos demais casos a senha só existe para Local
+            rowOf('password').hidden = ad;
+            rowOf('must_change_pw').hidden = ad;
+            const pw = form.querySelector('#f_password');
+            if (isAd && !ad) pw.placeholder = 'obrigatória ao converter para Local';
+            for (const n of ['role', 'server_ids', 'group_ids']) {
+                const el = form.querySelector('#f_' + n);
+                el.closest('.form-row').classList.toggle('dimmed', ad && fromGroups);
+            }
+        };
+        src.addEventListener('change', sync);
+        form.querySelector('#f_role_from_groups').addEventListener('change', sync);
+        sync();
         const ok = await modal(u ? `Editar ${u.username}` : 'Novo usuário', form, {
             wide: true,
             actions: [{label: 'Cancelar', value: null}, {
                 label: 'Salvar', primary: true, handler: async () => {
                     const d = readForm(form, fields);
+                    if (d.auth_source === 'ldap') {
+                        delete d.password;
+                        delete d.must_change_pw;
+                    } else {
+                        delete d.role_from_groups;
+                    }
                     if (u) {
                         if (!d.password) delete d.password;
+                        if (isAd !== (d.auth_source === 'ldap') && !await confirmDialog(d.auth_source === 'ldap'
+                            ? `Converter ${u.username} para Active Directory? A senha local deixa de valer e as sessões abertas são encerradas.`
+                            : `Converter ${u.username} para Local? Ele passa a entrar com a senha definida aqui.`)) return false;
                         await api.put(`/api/users/${u.id}`, d);
                     } else await api.post('/api/users', d);
                     return true;

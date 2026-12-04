@@ -254,6 +254,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_ldap_group_maps_dn ON ldap_group_maps (lowe
 -- origem do usuário: local (senha Argon2) ou ldap (provisionado no login pelo AD)
 ALTER TABLE users ADD COLUMN IF NOT EXISTS auth_source VARCHAR(8) NOT NULL DEFAULT 'local';
 ALTER TABLE users ADD COLUMN IF NOT EXISTS ldap_dn TEXT;
+-- usuário do AD: TRUE = perfil/escopo vêm dos grupos a cada login; FALSE = perfil fixo (pré-cadastro)
+ALTER TABLE users ADD COLUMN IF NOT EXISTS role_from_groups BOOLEAN NOT NULL DEFAULT TRUE;
 
 -- ---------------------------------------------------------------------
 -- Sessões de playback (streams temporários no go2rtc)

@@ -83,11 +83,17 @@ class ProvisionError(Exception):
 
 async def provision(u: LdapUser, role: str, server_ids: set[int], group_ids: set[int]) -> int:
     async with db.pool().acquire() as conn, conn.transaction():
-        clash = await conn.fetchrow("SELECT auth_source, is_active FROM users WHERE lower(username)=$1", u.username)
+        clash = await conn.fetchrow(
+            "SELECT id, auth_source, is_active, role_from_groups FROM users WHERE lower(username)=$1", u.username)
         if clash and clash["auth_source"] != "ldap":
             raise ProvisionError(f"Já existe um usuário local chamado {u.username}; renomeie-o ou exclua-o")
         if clash and not clash["is_active"]:
             raise ProvisionError("Usuário desativado no WebCFTV")
+        if clash and not clash["role_from_groups"]:
+            # pré-cadastro com perfil fixo: o AD só confirma a senha; perfil e escopo ficam como o admin definiu
+            await conn.execute("UPDATE users SET full_name=COALESCE(NULLIF($2,''), full_name), ldap_dn=$3 WHERE id=$1",
+                               clash["id"], u.display_name[:128], u.dn)
+            return clash["id"]
         uid = await conn.fetchval(
             """INSERT INTO users (username, full_name, password_hash, role, auth_source, ldap_dn, must_change_pw)
                VALUES ($1,$2,$3,$4,'ldap',$5,FALSE)
