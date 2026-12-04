@@ -16,7 +16,7 @@ export class AdminView {
         this.servers = [];
         this.groups = [];
         const tabs = [['servers', 'Servidores'], ['cameras', 'Câmeras'], ['groups', 'Grupos'], ['users', 'Usuários'],
-            ['kiosk', 'Links NOC'], ['audit', 'Auditoria'], ['system', 'Sistema']];
+            ['kiosk', 'Links NOC'], ['tls', 'Domínio & HTTPS'], ['audit', 'Auditoria'], ['system', 'Sistema']];
         this.tabBar = h('nav.subtabs', tabs.map(([id, label]) => h('button.subtab', {
             type: 'button', dataset: {tab: id}, onclick: () => this.show(id),
         }, label)));
@@ -44,6 +44,7 @@ export class AdminView {
             groups: () => this.renderGroups(),
             users: () => this.renderUsers(),
             kiosk: () => this.renderKiosk(),
+            tls: () => this.renderTls(),
             audit: () => this.renderAudit(),
             system: () => this.renderSystem(),
         })[tab]();
@@ -640,12 +641,124 @@ export class AdminView {
         }
     }
 
+    // ================================================================ domínio & HTTPS
+    async renderTls() {
+        let st;
+        try {
+            st = await api.get('/api/system/tls');
+        } catch (e) {
+            return toastError(e);
+        }
+        const fmtDate = (d) => fmtDateTime(d).slice(0, 10);
+        const panel = h('div.tls-panel');
+        panel.append(h('h3', '🔒 Domínio & HTTPS'),
+            h('p.muted', 'Envie o certificado do domínio e a chave privada. O WebCFTV valida os arquivos, ativa o HTTPS na ' +
+                'porta 443 com esse domínio e redireciona todo acesso HTTP para ele. O certificado fica gravado no banco ' +
+                'e volta sozinho numa reinstalação que use o mesmo banco. O acesso pelo IP continua funcionando.'));
+        if (!st.helper) {
+            panel.append(h('div.tls-alert', 'O auxiliar de HTTPS ainda não está instalado neste servidor. ' +
+                'Rode de novo o comando curl de instalação/atualização e recarregue esta página.'));
+        }
+        if (st.active) {
+            const days = st.days_left;
+            const busy = (btn, fn) => async () => {
+                btn.disabled = true;
+                try {
+                    await fn();
+                } finally {
+                    btn.disabled = false;
+                }
+            };
+            const reBtn = h('button.btn', {type: 'button'}, '⟳ Aplicar novamente');
+            reBtn.onclick = busy(reBtn, async () => {
+                try {
+                    const r = await api.post('/api/system/tls/reapply');
+                    toast(r.message, 'success');
+                    this.show('tls');
+                } catch (e) {
+                    toastError(e);
+                }
+            });
+            const rmBtn = h('button.btn.btn-danger', {type: 'button'}, '🗑 Remover e voltar ao autoassinado');
+            rmBtn.onclick = busy(rmBtn, async () => {
+                if (!await confirmDialog(`Remover o certificado de ${st.domain}? O site volta ao certificado autoassinado ` +
+                    'da instalação (o navegador vai mostrar o aviso de "Não seguro").')) return;
+                try {
+                    const r = await api.del('/api/system/tls');
+                    toast(r.message, 'success');
+                    this.show('tls');
+                } catch (e) {
+                    toastError(e);
+                }
+            });
+            const kv = (k, v) => h('div', h('span.muted', `${k}: `), v);
+            panel.append(h('div.tls-card',
+                h('div.tls-head', h('strong.mono', `https://${st.domain}`),
+                    h(`span.badge.${days < 15 ? 'badge-bad' : days < 30 ? 'badge-warn' : 'badge-ok'}`,
+                        days < 0 ? 'Expirado' : 'HTTPS ativo')),
+                h('div.tls-grid',
+                    kv('Emitido por', st.issuer),
+                    kv('Validade', h('span', `${fmtDate(st.not_before)} a ${fmtDate(st.not_after)} `,
+                        h('span.muted', `(${days} dias restantes)`))),
+                    kv('Nomes cobertos', h('span.mono', st.names.join(', '))),
+                    kv('Enviado por', `${st.uploaded_by || '—'} em ${fmtDateTime(st.uploaded_at)}`),
+                    kv('Cadeia', `${st.chain_count} certificado(s)`),
+                    st.last_apply_ok === false ? kv('Última aplicação', h('span.bad-text', st.last_apply_msg)) : null),
+                h('div.tls-sha.mono', `SHA-256 ${st.sha256}`),
+                h('div.tls-actions', reBtn, rmBtn)));
+        }
+
+        const domain = h('input.mono', {type: 'text', value: st.domain || (/[a-z]/i.test(location.hostname) ? location.hostname : ''),
+            placeholder: 'cftv.empresa.com.br', autocomplete: 'off'});
+        const file = (accept) => h('input', {type: 'file', accept});
+        const certIn = file('.pem,.crt,.cer,.txt'), keyIn = file('.pem,.key,.txt'), chainIn = file('.pem,.crt,.cer,.txt');
+        const read = async (input, label, required) => {
+            const f = input.files[0];
+            if (!f) {
+                if (required) throw new Error(`Selecione o arquivo de ${label}`);
+                return '';
+            }
+            if (f.size > 64 * 1024) throw new Error(`Arquivo de ${label} grande demais`);
+            const t = await f.text();
+            if (!t.includes('-----BEGIN')) throw new Error(`O arquivo de ${label} não está em PEM (texto com -----BEGIN). ` +
+                'Converta: openssl x509 -inform der -in cert.cer -out cert.pem');
+            return t;
+        };
+        const go = h('button.btn.btn-primary', {type: 'button'}, '⤴ Validar e ativar HTTPS');
+        go.onclick = async () => {
+            go.disabled = true;
+            go.textContent = 'Validando e aplicando…';
+            try {
+                const body = {domain: domain.value.trim(), certificate: await read(certIn, 'certificado', true),
+                    private_key: await read(keyIn, 'chave privada', true), chain: await read(chainIn, 'cadeia', false)};
+                const r = await api.post('/api/system/tls', body);
+                toast(`${r.message}. Acesse https://${r.domain}/`, 'success');
+                this.show('tls');
+            } catch (e) {
+                toastError(e);
+            } finally {
+                go.disabled = false;
+                go.textContent = '⤴ Validar e ativar HTTPS';
+            }
+        };
+        const field = (label, input, help) => h('div.form-row', h('label', label), input, help ? h('small.muted', help) : null);
+        panel.append(h('h4', st.active ? 'Trocar certificado' : 'Ativar HTTPS com certificado próprio'),
+            h('div.form-grid',
+                h('div.form-row.full', h('label', 'Domínio'), domain,
+                    h('small.muted', 'O DNS do domínio precisa apontar para este servidor e a porta 443 precisa estar liberada.')),
+                field('Certificado', certIn, 'PEM ou CRT. Pode ser o fullchain (certificado + intermediários).'),
+                field('Chave privada', keyIn, 'PEM/KEY sem senha.'),
+                field('Cadeia intermediária (opcional)', chainIn, 'Só se o certificado acima não incluir os intermediários.')),
+            h('div.tls-actions', go));
+        this.body.append(panel);
+    }
+
     // ================================================================ auditoria
     async renderAudit() {
         const action = h('select',
             [['', 'Todas as ações'], ['login', 'Logins'], ['server.', 'Servidores'], ['camera.', 'Câmeras'], ['user.', 'Usuários'],
                 ['ptz.', 'Comandos PTZ'], ['export.', 'Exportações'], ['playback.', 'Playback'], ['snapshot', 'Snapshots'],
-                ['layout.', 'Layouts'], ['kiosk.', 'Links NOC']].map(([v, l]) => h('option', {value: v}, l)));
+                ['layout.', 'Layouts'], ['kiosk.', 'Links NOC'], ['tls.', 'Domínio & HTTPS']].map(([v, l]) => h('option', {value: v}, l)));
         const from = h('input', {type: 'datetime-local'});
         const to = h('input', {type: 'datetime-local'});
         const tbody = h('tbody');

@@ -128,6 +128,9 @@ install -d -m 0755 -o root -g root "$APP_DIR" "$APP_DIR/backend" "$APP_DIR/db" "
 install -d -m 0750 -o "$APP_USER" -g "$APP_USER" "$APP_DIR/media" "$APP_DIR/exports"
 install -d -m 0750 -o root -g "$APP_USER" "$ETC_DIR"
 install -d -m 0750 -o root -g root "$SSL_DIR"
+# spool do auxiliar de HTTPS: a API (sem privilégios) deixa pedidos aqui; o systemd aciona o webcftv-tls (root)
+install -d -m 0755 -o root -g root /var/lib/webcftv
+install -d -m 0700 -o "$APP_USER" -g "$APP_USER" /var/lib/webcftv/tls
 
 # ---------------------------------------------------------------------
 # 3. Código (backend + frontend)
@@ -267,8 +270,24 @@ fi
 # ---------------------------------------------------------------------
 log "Configurando Apache2…"
 a2enmod -q proxy proxy_http proxy_wstunnel rewrite ssl headers http2 >/dev/null
-sed -e "s|__DOMAIN__|$DOMAIN|g" -e "s|__SSL_CERT__|$SSL_CERT|g" -e "s|__SSL_KEY__|$SSL_KEY|g" \
-    "$SRC_DIR/deploy/apache/webcftv.conf" > /etc/apache2/sites-available/webcftv.conf
+# modelo do site e padrão autoassinado usados pelo auxiliar webcftv-tls (Domínio & HTTPS)
+install -m 0644 -o root -g root "$SRC_DIR/deploy/apache/webcftv.conf" "$ETC_DIR/apache-site.conf.tpl"
+printf '{"domain": "%s", "cert": "%s", "key": "%s"}\n' "$DOMAIN" "$SSL_CERT" "$SSL_KEY" > "$ETC_DIR/tls-default.json"
+chmod 0644 "$ETC_DIR/tls-default.json"
+install -m 0755 -o root -g root "$SRC_DIR/deploy/bin/webcftv-tls" /usr/local/sbin/webcftv-tls
+TLS_DIR="$ETC_DIR/tls"
+if [[ -f "$TLS_DIR/state.json" && -f "$TLS_DIR/fullchain.pem" && -f "$TLS_DIR/privkey.pem" ]]; then
+    # certificado enviado pela interface: preserva domínio e arquivos
+    TLS_DOMAIN="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["domain"])' "$TLS_DIR/state.json")"
+    sed -e "s|__DOMAIN__|$TLS_DOMAIN|g" -e "s|__SSL_CERT__|$TLS_DIR/fullchain.pem|g" \
+        -e "s|__SSL_KEY__|$TLS_DIR/privkey.pem|g" -e "s|__REDIRECT_HOST__|$TLS_DOMAIN|g" \
+        "$SRC_DIR/deploy/apache/webcftv.conf" > /etc/apache2/sites-available/webcftv.conf
+    ok "Certificado de $TLS_DOMAIN (Domínio & HTTPS) preservado"
+else
+    sed -e "s|__DOMAIN__|$DOMAIN|g" -e "s|__SSL_CERT__|$SSL_CERT|g" -e "s|__SSL_KEY__|$SSL_KEY|g" \
+        -e "s|__REDIRECT_HOST__|%{HTTP_HOST}|g" \
+        "$SRC_DIR/deploy/apache/webcftv.conf" > /etc/apache2/sites-available/webcftv.conf
+fi
 a2ensite -q webcftv >/dev/null
 if [[ -L /etc/apache2/sites-enabled/000-default.conf ]]; then
     a2dissite -q 000-default >/dev/null
@@ -280,14 +299,29 @@ systemctl enable apache2 >/dev/null
 systemctl reload-or-restart apache2
 ok "Site webcftv habilitado"
 
+# Reinstalação com o mesmo banco: reaplica o certificado salvo em Domínio & HTTPS
+if [[ ! -f "$TLS_DIR/state.json" ]]; then
+    restored="$(run_app app.cli tls-export --spool /var/lib/webcftv/tls 2>/dev/null || true)"
+    if [[ -n "$restored" ]]; then
+        if /usr/local/sbin/webcftv-tls process >/dev/null 2>&1; then
+            ok "Certificado de $restored restaurado do banco"
+        else
+            warn "Não foi possível restaurar o certificado de $restored (reaplique em Administração → Domínio & HTTPS)"
+        fi
+        rm -f /var/lib/webcftv/tls/result-restore-install.json
+    fi
+fi
+
 # ---------------------------------------------------------------------
 # 9. Serviços systemd
 # ---------------------------------------------------------------------
 log "Instalando serviços systemd…"
-for unit in webcftv-go2rtc webcftv-api webcftv-worker; do
+for unit in webcftv-go2rtc webcftv-api webcftv-worker webcftv-tls; do
     install -m 0644 "$SRC_DIR/deploy/systemd/$unit.service" "/etc/systemd/system/$unit.service"
 done
+install -m 0644 "$SRC_DIR/deploy/systemd/webcftv-tls.path" /etc/systemd/system/webcftv-tls.path
 systemctl daemon-reload
+systemctl enable --now webcftv-tls.path >/dev/null 2>&1 || warn "webcftv-tls.path não iniciou"
 for unit in webcftv-go2rtc webcftv-api webcftv-worker; do
     systemctl enable "$unit" >/dev/null 2>&1
     systemctl restart "$unit"

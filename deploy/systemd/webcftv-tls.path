@@ -1,0 +1,10 @@
+[Unit]
+Description=WebCFTV - pedidos de troca de certificado HTTPS (Domínio & HTTPS)
+
+[Path]
+# A API (sem privilégios) deixa o pedido aqui; o webcftv-tls.service (root) aplica.
+PathExists=/var/lib/webcftv/tls/request.json
+Unit=webcftv-tls.service
+
+[Install]
+WantedBy=multi-user.target
