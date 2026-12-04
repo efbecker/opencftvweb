@@ -296,3 +296,52 @@ def test_ldap_login_flow(client, monkeypatch):
     assert {"ldap.update", "ldap.test_login", "login", "login_failed"} <= kinds
     assert any(a["action"] == "login" and (a.get("detail") or {}).get("method") == "ldap" for a in actions)
     client.put("/api/ldap", headers=H, json=dict(cfg, enabled=False, bind_password=None))
+
+
+def test_user_password_source(client, monkeypatch):
+    from tests import ldapmock
+    ldapmock.install(monkeypatch)
+    login(client, "admin", "Admin@12345")
+    assert client.put("/api/ldap", headers=H, json=ldapmock.config()).status_code == 200
+    gid = client.post("/api/groups", headers=H, json={"name": "Pré-cadastro"}).json()["id"]
+    # local exige senha; AD não
+    assert client.post("/api/users", headers=H, json={"username": "loc1", "role": "viewer"}).status_code == 400
+    r = client.post("/api/users", headers=H, json={"username": "semgrupo", "auth_source": "ldap", "role": "viewer",
+                                                   "role_from_groups": False, "group_ids": [gid]})
+    assert r.status_code == 201, r.text
+    uid = r.json()["id"]
+    u = {x["username"]: x for x in client.get("/api/users").json()}["semgrupo"]
+    assert u["auth_source"] == "ldap" and u["role_from_groups"] is False and not u["must_change_pw"]
+
+    # sem grupo mapeado no AD, mas pré-cadastrado com perfil fixo: entra como visualizador com o escopo definido
+    client.cookies.clear()
+    assert client.post("/api/auth/login", headers=H, json={"username": "semgrupo", "password": "x"}).status_code == 401
+    assert client.post("/api/auth/login", headers=H, json={"username": "semgrupo", "password": "Sem#1234"}).status_code == 200
+    me = client.get("/api/auth/me").json()
+    assert me["role"] == "viewer" and me["auth_source"] == "ldap"
+    login(client, "admin", "Admin@12345")
+    u = {x["username"]: x for x in client.get("/api/users").json()}["semgrupo"]
+    assert u["group_ids"] == [gid]
+
+    # passa a seguir os grupos do AD: sem grupo mapeado => negado
+    client.put(f"/api/users/{uid}", headers=H, json={"role_from_groups": True})
+    client.cookies.clear()
+    assert client.post("/api/auth/login", headers=H, json={"username": "semgrupo", "password": "Sem#1234"}).status_code == 403
+
+    # converter AD -> Local exige senha; depois entra com a senha local
+    login(client, "admin", "Admin@12345")
+    assert client.put(f"/api/users/{uid}", headers=H, json={"auth_source": "local"}).status_code == 400
+    assert client.put(f"/api/users/{uid}", headers=H, json={"auth_source": "local", "password": "Local#Senha1",
+                                                            "must_change_pw": False}).status_code == 200
+    client.cookies.clear()
+    assert client.post("/api/auth/login", headers=H, json={"username": "semgrupo", "password": "Local#Senha1"}).status_code == 200
+    # e de volta para AD: a senha local deixa de valer
+    login(client, "admin", "Admin@12345")
+    assert client.put(f"/api/users/{uid}", headers=H, json={"auth_source": "ldap", "role_from_groups": False}).status_code == 200
+    client.cookies.clear()
+    assert client.post("/api/auth/login", headers=H, json={"username": "semgrupo", "password": "Local#Senha1"}).status_code == 401
+    assert client.post("/api/auth/login", headers=H, json={"username": "semgrupo", "password": "Sem#1234"}).status_code == 200
+    login(client, "admin", "Admin@12345")
+    me_id = client.get("/api/auth/me").json()["id"]
+    assert client.put(f"/api/users/{me_id}", headers=H, json={"auth_source": "ldap"}).status_code == 400
+    client.put("/api/ldap", headers=H, json=dict(ldapmock.config(), enabled=False, bind_password=None))
