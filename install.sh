@@ -5,12 +5,19 @@
 # Idempotente: pode ser executado novamente para atualizar o código,
 # dependências e configurações sem perder dados, segredos ou streams.
 #
-# Uso (como root, a partir da raiz do repositório):
+# Uso direto da internet (baixa o repositório automaticamente):
+#   curl -fsSL https://raw.githubusercontent.com/efbecker/opencftvweb/main/install.sh | sudo bash
+#   curl -fsSL https://raw.githubusercontent.com/efbecker/opencftvweb/main/install.sh | \
+#       sudo WEBCFTV_DOMAIN=cftv.empresa.local bash
+#
+# Uso a partir de um clone do repositório (como root):
 #   ./install.sh
 #   WEBCFTV_DOMAIN=cftv.empresa.local ./install.sh
 #   GO2RTC_VERSION=1.9.13 ./install.sh          # fixa a versão do go2rtc
 #
 # Variáveis opcionais:
+#   WEBCFTV_REPO          repositório GitHub de origem (padrão: efbecker/opencftvweb)
+#   WEBCFTV_REF           branch ou tag a instalar via curl (padrão: main)
 #   WEBCFTV_DOMAIN        nome do site (padrão: hostname -f)
 #   WEBCFTV_ADMIN_USER    login do administrador inicial (padrão: admin)
 #   WEBCFTV_API_WORKERS   processos do uvicorn (padrão: 2)
@@ -19,7 +26,36 @@
 # =====================================================================
 set -Eeuo pipefail
 
-SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Todo o script fica dentro de main(), chamada só na última linha: se o download
+# via "curl | bash" for interrompido no meio, nada é executado pela metade.
+main() {
+
+WEBCFTV_REPO="${WEBCFTV_REPO:-efbecker/opencftvweb}"
+WEBCFTV_REF="${WEBCFTV_REF:-main}"
+
+# ---------------------------------------------------------------------
+# Bootstrap: executado via pipe (curl | bash) ou fora do repositório,
+# baixa o código-fonte e reexecuta o instalador a partir dele.
+# ---------------------------------------------------------------------
+SRC_DIR=""
+if [[ -n "${BASH_SOURCE[0]:-}" && -f "${BASH_SOURCE[0]}" ]]; then
+    SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+fi
+if [[ -z "$SRC_DIR" || ! -f "$SRC_DIR/backend/app/main.py" ]]; then
+    [[ $EUID -eq 0 ]] || { echo "ERRO: execute como root (… | sudo bash)" >&2; exit 1; }
+    if ! command -v curl >/dev/null || ! command -v tar >/dev/null; then
+        apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq curl ca-certificates tar >/dev/null
+    fi
+    BOOT_DIR="$(mktemp -d /tmp/webcftv-install.XXXXXX)"
+    TARBALL="https://codeload.github.com/${WEBCFTV_REPO}/tar.gz/${WEBCFTV_REF}"
+    echo "==> Baixando ${WEBCFTV_REPO}@${WEBCFTV_REF}…"
+    curl -fsSL --retry 3 "$TARBALL" | tar -xz -C "$BOOT_DIR" --strip-components=1 \
+        || { echo "ERRO: falha ao baixar $TARBALL" >&2; exit 1; }
+    [[ -f "$BOOT_DIR/install.sh" && -f "$BOOT_DIR/backend/app/main.py" ]] \
+        || { echo "ERRO: pacote baixado não contém o WebCFTV" >&2; exit 1; }
+    # stdin vira /dev/null: o script original chegou pelo pipe e não deve ser consumido por apt/psql
+    WEBCFTV_BOOTSTRAP_DIR="$BOOT_DIR" exec bash "$BOOT_DIR/install.sh" "$@" </dev/null
+fi
 APP_DIR=/opt/webcftv
 WWW_DIR=/var/www/webcftv
 ETC_DIR=/etc/webcftv
@@ -281,3 +317,11 @@ echo "  Health:     ${health:-sem resposta (verifique: journalctl -u webcftv-api
 [[ -n "$ADMIN_NOTE" ]] && echo "  $ADMIN_NOTE"
 echo "  Segredos:   $ENV_FILE (faça backup!)"
 echo "  WebRTC:     libere UDP/TCP 8555 no firewall; para acesso externo, ajuste 'candidates' em $G2_CONF"
+
+# limpa o diretório temporário do bootstrap (o código já foi copiado para /opt e /var/www)
+if [[ -n "${WEBCFTV_BOOTSTRAP_DIR:-}" && "$SRC_DIR" == "$WEBCFTV_BOOTSTRAP_DIR" && "$SRC_DIR" == /tmp/webcftv-install.* ]]; then
+    rm -rf "$WEBCFTV_BOOTSTRAP_DIR"
+fi
+}
+
+main "$@"
