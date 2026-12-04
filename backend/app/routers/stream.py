@@ -22,6 +22,7 @@ from starlette.websockets import WebSocketDisconnect, WebSocketState
 from .. import db
 from ..acl import get_camera_for_user
 from ..audit import audit
+from ..drivers import NotSupported
 from ..go2rtc import camera_source, go2rtc, playback_stream_name, stream_name
 from ..security import PERMISSIONS, CurrentUser, get_ws_user, require
 
@@ -76,9 +77,13 @@ async def stream_ws(ws: WebSocket, camera: int | None = None, quality: str = "su
         log.info("stream negado para %s: %s", user.username, e)
         await ws.close(code=4403, reason="forbidden")
         return
+    except NotSupported:
+        # câmera sem URL RTSP (ex.: fabricante Genérico sem caminho cadastrado): não adianta reconectar
+        await ws.close(code=4404, reason="sem URL RTSP")
+        return
     except Exception as e:  # noqa: BLE001
         log.warning("falha ao preparar stream: %s", e)
-        await ws.close(code=4502, reason="media")
+        await ws.close(code=4502, reason="media gateway indisponivel")
         return
 
     try:
@@ -111,6 +116,11 @@ async def stream_ws(ws: WebSocket, camera: int | None = None, quality: str = "su
                     log.debug("relay encerrado: %r", exc)
     except (OSError, websockets.InvalidHandshake, asyncio.TimeoutError) as e:
         log.warning("go2rtc indisponível: %s", e)
+        if ws.application_state != WebSocketState.DISCONNECTED:
+            try:
+                await ws.close(code=4502, reason="media gateway indisponivel")
+            except RuntimeError:
+                pass
     finally:
         if ws.application_state != WebSocketState.DISCONNECTED:
             try:
@@ -142,7 +152,10 @@ async def snapshot(camera_id: int, quality: str = Query("main", pattern="^(main|
                    user: CurrentUser = Depends(require("snapshot"))):
     cam = await get_camera_for_user(user, camera_id)
     name = stream_name(camera_id, quality)
-    await go2rtc.ensure_stream(name, camera_source(cam, quality))
+    try:
+        await go2rtc.ensure_stream(name, camera_source(cam, quality))
+    except NotSupported as e:
+        raise HTTPException(400, str(e)) from e
     try:
         jpg = await go2rtc.frame_jpeg(name)
     except httpx.HTTPError as e:

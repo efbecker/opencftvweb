@@ -345,8 +345,11 @@ export class LiveView {
                 t.el.dataset.state = st;
                 const labels = {connecting: 'Conectando…', reconnecting: 'Reconectando…', playing: info || '',
                     offline: 'Sem sinal', denied: 'Acesso negado', error: 'Erro'};
-                t.state.textContent = labels[st] ?? st;
-                if (info && st !== 'playing') t.state.title = info;
+                let text = labels[st] ?? st;
+                // mostra o motivo real (ex.: erro RTSP do go2rtc) para facilitar o diagnóstico
+                if (info && st !== 'playing' && st !== 'connecting') text += ` · ${info.length > 70 ? info.slice(0, 70) + '…' : info}`;
+                t.state.textContent = text;
+                t.state.title = info || '';
             },
         });
         t.player.start();

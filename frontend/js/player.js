@@ -137,8 +137,18 @@ export class CftvPlayer {
                 this.onstate('denied', 'acesso negado');
                 return;
             }
+            if (ev.code === 4404) {
+                // sem URL RTSP configurada: reconectar não resolve
+                this.stopped = true;
+                this.onstate('error', 'Câmera sem URL RTSP (ajuste em Administração → Câmeras)');
+                return;
+            }
+            if (ev.code === 4502) {
+                this.restart('media gateway (go2rtc) indisponível');
+                return;
+            }
             // Com WebRTC ativo o WS pode fechar sem afetar o vídeo
-            if (this.mode !== 'webrtc') this.restart('conexão encerrada');
+            if (this.mode !== 'webrtc') this.restart(this.lastError || 'conexão encerrada');
         };
         ws.onmessage = (ev) => {
             if (typeof ev.data !== 'string') {
@@ -193,7 +203,11 @@ export class CftvPlayer {
                 break;
             case 'error':
                 if (this.mode === 'webrtc-pending' && String(msg.value).includes('webrtc')) this.fallback();
-                else this.onstate('error', String(msg.value || 'erro'));
+                else {
+                    // erro do go2rtc ao abrir a fonte RTSP (ex.: "connection refused", "wrong response on DESCRIBE")
+                    this.lastError = sanitize(msg.value);
+                    this.onstate('error', this.lastError);
+                }
                 break;
         }
     }
@@ -332,6 +346,11 @@ export class CftvPlayer {
         this.mode = 'hls';
         this.onstate('playing', 'HLS');
     }
+}
+
+// remove credenciais de URLs em mensagens de erro
+function sanitize(v) {
+    return String(v || 'erro').replace(/(\w+:\/\/)[^/@\s]*@/g, '$1***@').slice(0, 300);
 }
 
 function concat(chunks) {
