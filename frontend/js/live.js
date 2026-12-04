@@ -59,6 +59,8 @@ export class LiveView {
             h('button.btn', {type: 'button', title: 'Excluir layout', onclick: () => this.deleteLayout()}, '🗑'),
             h('span.sep'),
             this.rotSelect, this.rotSeconds, h('span.muted', 's'),
+            h('span.sep'),
+            this.fitBtn = h('button.btn', {type: 'button', onclick: () => this.toggleFitAll()}),
             h('span.spacer'),
             h('button.btn', {type: 'button', title: 'Limpar mosaico', onclick: () => this.clearAll()}, 'Limpar'),
             h('button.btn.btn-primary', {type: 'button', title: 'Modo NOC / Tela cheia (F11)', onclick: () => this.toggleNoc()}, '⛶ Modo NOC'));
@@ -91,6 +93,7 @@ export class LiveView {
     async init() {
         await Promise.all([this.loadTree(), this.loadLayouts()]);
         const prefs = this.me.preferences || {};
+        this.applyFit();
         const def = this.layouts.find(l => l.is_default);
         if (def) {
             this.applyLayout(def);
@@ -260,6 +263,13 @@ export class LiveView {
                 },
             }, '🎮') : null,
             h('button.btn-icon', {
+                type: 'button', title: 'Preencher / ajustar imagem nesta câmera',
+                onclick: (e) => {
+                    e.stopPropagation();
+                    this.toggleFitCamera(this.cells[idx()]);
+                },
+            }, '⤡'),
+            h('button.btn-icon', {
                 type: 'button', title: 'Maximizar / restaurar (duplo clique)',
                 onclick: (e) => {
                     e.stopPropagation();
@@ -358,6 +368,51 @@ export class LiveView {
     updateTileHeader(t, cam) {
         t.label.textContent = cam ? `${cam.server.name} · ${cam.name}` : '';
         t.el.classList.toggle('srv-offline', Boolean(cam && cam.server.status === 'offline'));
+        t.el.dataset.fit = this.fitFor(cam ? cam.id : null);
+    }
+
+    // ------------------------------------------------------------------ preencher / ajustar
+    // 'cover' preenche a célula (corta as bordas); 'contain' mostra a imagem inteira (faixas pretas).
+    // Padrão global em preferences.fit; exceções por câmera em preferences.fitCameras.
+    get fitDefault() {
+        return (this.me.preferences || {}).fit === 'contain' ? 'contain' : 'cover';
+    }
+
+    fitFor(cameraId) {
+        const per = (this.me.preferences || {}).fitCameras || {};
+        const v = cameraId != null ? per[cameraId] : null;
+        return v === 'cover' || v === 'contain' ? v : this.fitDefault;
+    }
+
+    applyFit() {
+        const fill = this.fitDefault === 'cover';
+        this.fitBtn.textContent = fill ? '⇔ Preencher' : '▭ Ajustar';
+        this.fitBtn.title = fill
+            ? 'Imagem preenche todo o quadrante (corta as bordas). Clique para mostrar a imagem inteira.'
+            : 'Imagem inteira, com faixas pretas. Clique para preencher todo o quadrante.';
+        this.fitBtn.classList.toggle('active', fill);
+        for (const t of this.tiles) t.el.dataset.fit = this.fitFor(t.cameraId);
+    }
+
+    toggleFitAll() {
+        const fit = this.fitDefault === 'cover' ? 'contain' : 'cover';
+        // o botão global vale para todas as câmeras: limpa as exceções individuais
+        this.savePrefs({fit, fitCameras: {}});
+    }
+
+    toggleFitCamera(cameraId) {
+        if (cameraId == null) return;
+        const per = {...((this.me.preferences || {}).fitCameras || {})};
+        const next = this.fitFor(cameraId) === 'cover' ? 'contain' : 'cover';
+        if (next === this.fitDefault) delete per[cameraId];
+        else per[cameraId] = next;
+        this.savePrefs({fitCameras: per});
+    }
+
+    savePrefs(patch) {
+        this.me.preferences = {...(this.me.preferences || {}), ...patch};
+        this.applyFit();
+        api.put('/api/auth/me/preferences', {preferences: this.me.preferences}).catch(() => {});
     }
 
     refreshTileHeaders() {
