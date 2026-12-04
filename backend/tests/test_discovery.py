@@ -90,14 +90,32 @@ async def test_digifort_discovery(monkeypatch):
     chans = await get_driver("digifort").discover(srv(vendor="digifort", api_port=8601))
     assert seen["AuthUser"] == "admin" and seen["ResponseFormat"] == "XML"
     assert chans[0]["name"] == "Portaria Norte"
-    assert chans[0]["main_path"] == "/Interface/Cameras/Media?Camera=0001"
-    assert chans[0]["sub_path"].endswith("Profile=Custom&CustomProfile=Lr")
+    assert chans[0]["main_path"] == "/Interface/Cameras/Media?Camera=0001&Profile=Recording"
+    assert chans[0]["sub_path"].endswith("Camera=0001&Profile=Visualization")
     assert chans[1]["main_path"] == "/Interface/Cameras/Media?Camera=Doca%202" and chans[1]["sub_path"] == ""
+    assert [c["channel"] for c in chans] == [1, 2]  # números do nome (0001, 2)
     # URL final com credenciais
     from app.drivers import camera_ctx
     cam = camera_ctx({"id": 1, "channel": 1, "name": "x", "main_path": chans[0]["main_path"]})
     assert get_driver("digifort").live_url(srv(vendor="digifort"), cam, "main") == \
-        "rtsp://admin:x@192.168.10.251:554/Interface/Cameras/Media?Camera=0001"
+        "rtsp://admin:x@192.168.10.251:554/Interface/Cameras/Media?Camera=0001&Profile=Recording"
+
+
+@pytest.mark.asyncio
+async def test_digifort_real_response_format(monkeypatch):
+    # formato exato retornado por um Digifort em produção (resumido)
+    xml = ('<?xml version="1.0" encoding="UTF-8" ?><Response><Code>0</Code><Message>OK</Message><Data><Cameras>'
+           '<Count>2</Count><Camera><Name>CAMERA 52</Name><Description>RECEPÇÃO BALCÃO ATENDIMENTO</Description>'
+           '<Model>Pelco Sarix IM10C10</Model><DeviceType>1</DeviceType><MediaProfiles>Gravacao,Visualizacao'
+           '</MediaProfiles></Camera><Camera><Name>CAMERA 97</Name><Description>SPEED DOME</Description>'
+           '<Model>Intelbras Cam 18X IP LT</Model><DeviceType>1</DeviceType><MediaProfiles>Gravacao,Visualizacao'
+           '</MediaProfiles></Camera></Cameras></Data></Response>').encode("utf-8")
+    monkeypatch.setattr(ServerCtx, "http", lambda self, timeout=8.0: httpx.AsyncClient(
+        base_url=self.api_base, transport=httpx.MockTransport(lambda req: httpx.Response(200, content=xml))))
+    chans = await get_driver("digifort").discover(srv(vendor="digifort", api_port=8601))
+    assert [(c["channel"], c["name"]) for c in chans] == [(52, "RECEPÇÃO BALCÃO ATENDIMENTO"), (97, "SPEED DOME")]
+    assert chans[0]["main_path"] == "/Interface/Cameras/Media?Camera=CAMERA%2052&Profile=Recording"
+    assert chans[0]["sub_path"] == "/Interface/Cameras/Media?Camera=CAMERA%2052&Profile=Visualization"
 
 
 MATCH = b"""<?xml version="1.0"?><e:Envelope xmlns:e="http://www.w3.org/2003/05/soap-envelope"
