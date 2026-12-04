@@ -108,9 +108,12 @@ async def bulk_create(body: BulkIn, user: CurrentUser = Depends(require("servers
                 continue
             name = str(ch.get("name") or f"Canal {num}")[:128]
             r = await conn.execute(
-                """INSERT INTO cameras (server_id, group_id, channel, name, sort_order, has_ptz)
-                   VALUES ($1,$2,$3,$4,$3,$5) ON CONFLICT (server_id, channel) DO NOTHING""",
-                body.server_id, body.group_id, num, name, bool(ch.get("has_ptz")))
+                """INSERT INTO cameras (server_id, group_id, channel, name, sort_order, has_ptz,
+                                       main_path, sub_path, onvif_profile)
+                   VALUES ($1,$2,$3,$4,$3,$5,$6,$7,$8) ON CONFLICT (server_id, channel) DO NOTHING""",
+                body.server_id, body.group_id, num, name, bool(ch.get("has_ptz")),
+                str(ch.get("main_path") or "")[:1024], str(ch.get("sub_path") or "")[:1024],
+                (str(ch["onvif_profile"])[:128] if ch.get("onvif_profile") else None))
             created += r.endswith("1")
     await audit("camera.bulk_create", user, target_type="server", target_id=body.server_id,
                 detail={"created": created})

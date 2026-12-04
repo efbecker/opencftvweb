@@ -6,9 +6,10 @@ from typing import Mapping
 from .. import security
 from .base import CameraCtx, Driver, NotSupported, ServerCtx
 from .dahua import DahuaDriver
+from .digifort import DigifortDriver
 from .hikvision import HikvisionDriver
 
-DRIVERS: dict[str, Driver] = {d.vendor: d for d in (Driver(), HikvisionDriver(), DahuaDriver())}
+DRIVERS: dict[str, Driver] = {d.vendor: d for d in (Driver(), HikvisionDriver(), DahuaDriver(), DigifortDriver())}
 
 
 def get_driver(vendor: str) -> Driver:

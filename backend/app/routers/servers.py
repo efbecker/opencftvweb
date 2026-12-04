@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, field_validator
 
-from .. import db
+from .. import db, wsdiscovery
 from ..acl import accessible_server_ids
 from ..audit import audit
 from ..drivers import DRIVERS, NotSupported, get_driver, server_ctx
@@ -71,6 +71,24 @@ class ServerUpdate(ServerIn):
 async def vendors(user: CurrentUser = Depends(get_current_user)):
     return [{"id": d.vendor, "label": d.label, "playback": d.supports_playback, "discovery": d.supports_discovery}
             for d in DRIVERS.values()]
+
+
+class ScanIn(BaseModel):
+    cidr: Optional[str] = Field(default=None, max_length=43)
+
+
+@router.post("/scan")
+async def scan_network(body: ScanIn, user: CurrentUser = Depends(require("servers.manage"))):
+    """Procura câmeras/NVRs ONVIF na rede (WS-Discovery)."""
+    try:
+        found = await wsdiscovery.scan(body.cidr or None)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    hosts = {r["host"] for r in await db.pool().fetch("SELECT host FROM servers")}
+    for f in found:
+        f["registered"] = f["ip"] in hosts
+    await audit("server.scan", user, detail={"cidr": body.cidr, "found": len(found)})
+    return found
 
 
 @router.get("")
@@ -190,10 +208,17 @@ async def discover(sid: int, user: CurrentUser = Depends(require("servers.manage
                                    "FROM servers WHERE id=$1", sid)
     if not row:
         raise HTTPException(404, "Servidor não encontrado")
+    srv = server_ctx(row)
     try:
-        channels = await get_driver(row["vendor"]).discover(server_ctx(row))
+        channels = await get_driver(row["vendor"]).discover(srv)
     except NotSupported as e:
-        raise HTTPException(501, str(e) or "Descoberta não suportada") from e
+        if row["vendor"] in ("generic", "digifort"):
+            raise HTTPException(501, str(e) or "Descoberta não suportada") from e
+        # API do fabricante falhou: tenta ONVIF antes de desistir
+        try:
+            channels = await get_driver("generic").discover(srv)
+        except NotSupported as e2:
+            raise HTTPException(501, f"{e} / {e2}") from e2
     except Exception as e:  # noqa: BLE001
         raise HTTPException(502, f"Falha ao consultar o equipamento: {type(e).__name__}: {e}") from e
     existing = {r["channel"] for r in await db.pool().fetch("SELECT channel FROM cameras WHERE server_id=$1", sid)}

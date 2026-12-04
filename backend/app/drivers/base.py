@@ -81,7 +81,7 @@ class Driver:
     vendor = "generic"
     label = "Genérico (RTSP/ONVIF)"
     supports_playback = False
-    supports_discovery = False
+    supports_discovery = True  # via ONVIF
 
     # ---------------- Ao vivo ----------------
     def live_path(self, cam: CameraCtx, quality: str) -> str:
@@ -101,7 +101,13 @@ class Driver:
 
     # ---------------- Descoberta ----------------
     async def discover(self, srv: ServerCtx) -> list[dict]:
-        raise NotSupported("Descoberta automática não suportada para este fabricante")
+        """Padrão: ONVIF (GetProfiles + GetStreamUri), um canal por fonte de vídeo."""
+        from ..onvif import OnvifClient, OnvifError
+        cli = OnvifClient(srv.host, srv.onvif_port or srv.api_port, srv.username, srv.password)
+        try:
+            return await cli.discover_channels()
+        except (OnvifError, httpx.HTTPError) as e:
+            raise NotSupported(f"ONVIF indisponível em {srv.host}:{srv.onvif_port or srv.api_port} ({e})") from e
 
     # ---------------- Gravações ----------------
     async def search(self, srv: ServerCtx, cam: CameraCtx, start: datetime, end: datetime) -> dict:
