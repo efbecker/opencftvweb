@@ -1,13 +1,19 @@
 """Câmeras, grupos de câmeras e árvore de navegação."""
 from __future__ import annotations
 
+import asyncio
+import json
+import os
+import re
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from .. import db
-from ..acl import camera_filter
+from ..acl import camera_filter, get_camera_for_user
+from ..config import get_settings
+from ..drivers import NotSupported, camera_ctx, get_driver, server_ctx
 from ..audit import audit
 from ..go2rtc import go2rtc, stream_name
 from ..security import CurrentUser, get_current_user, require
@@ -154,6 +160,53 @@ async def delete_camera(cid: int, user: CurrentUser = Depends(require("servers.m
             pass
     await audit("camera.delete", user, target_type="camera", target_id=cid, detail={"name": name})
     return {"ok": True}
+
+
+def _mask(url: str) -> str:
+    return re.sub(r"(://)[^/@]*@", r"\1***:***@", url)
+
+
+async def _ffprobe(url: str) -> dict:
+    s = get_settings()
+    ffprobe = os.path.join(os.path.dirname(s.ffmpeg_bin), "ffprobe")
+    cmd = [ffprobe, "-v", "error", "-rtsp_transport", "tcp", "-timeout", "8000000",
+           "-show_entries", "stream=codec_type,codec_name,width,height,avg_frame_rate", "-of", "json", url]
+    try:
+        proc = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.PIPE,
+                                                    stderr=asyncio.subprocess.PIPE)
+        out, err = await asyncio.wait_for(proc.communicate(), 15)
+    except asyncio.TimeoutError:
+        proc.kill()
+        return {"ok": False, "error": "tempo esgotado (15 s) sem resposta RTSP"}
+    except FileNotFoundError:
+        return {"ok": False, "error": f"{ffprobe} não encontrado (instale o pacote ffmpeg)"}
+    if proc.returncode != 0:
+        msg = (err or b"").decode(errors="replace").replace(url, _mask(url)).strip()
+        return {"ok": False, "error": msg[-400:] or f"ffprobe saiu com código {proc.returncode}"}
+    streams = json.loads(out or b"{}").get("streams", [])
+    return {"ok": bool(streams), "streams": streams}
+
+
+@router.post("/cameras/{cid}/probe")
+async def probe_camera(cid: int, user: CurrentUser = Depends(require("servers.manage"))):
+    """Testa as URLs RTSP da câmera com ffprobe, a partir do servidor WebCFTV (diagnóstico)."""
+    cam = await get_camera_for_user(user, cid)
+    srv = server_ctx(cam)
+    drv = get_driver(cam["vendor"])
+    out = {}
+    for q in ("main", "sub"):
+        try:
+            url = drv.live_url(srv, camera_ctx(cam), q)
+        except NotSupported as e:
+            out[q] = {"ok": False, "url": None, "error": str(e)}
+            continue
+        if q == "sub" and out.get("main", {}).get("url") == _mask(url):
+            out[q] = dict(out["main"], same_as_main=True)
+            continue
+        out[q] = {"url": _mask(url), **await _ffprobe(url)}
+    await audit("camera.probe", user, target_type="camera", target_id=cid,
+                detail={q: v.get("ok") for q, v in out.items()})
+    return out
 
 
 # ---------------- Grupos ----------------

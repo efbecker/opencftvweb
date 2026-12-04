@@ -42,24 +42,27 @@ async def check_server(row: Mapping) -> dict:
     warn = s.latency_warn_ms_external if row.get("connection_mode") == "external" else s.latency_warn_ms_internal
     detail = []
     latency = None
+    rtsp_ok = False
     try:
         latency = await _rtsp_options(host, row["rtsp_port"], timeout)
-        detail.append("rtsp ok")
-    except Exception as e:  # noqa: BLE001
-        detail.append(f"rtsp: {type(e).__name__}")
+        rtsp_ok = True
+        detail.append("RTSP ok")
+    except Exception:  # noqa: BLE001
         try:
             latency = await _tcp_rtt(host, row["rtsp_port"], timeout)
-            detail.append("rtsp tcp ok")
+            detail.append(f"porta {row['rtsp_port']} aberta, mas NÃO respondeu como RTSP (porta errada ou servidor RTSP desligado?)")
         except Exception:
-            pass
+            detail.append(f"porta RTSP {row['rtsp_port']} fechada")
     try:
         api_rtt = await _tcp_rtt(host, row["api_port"], timeout)
-        detail.append("api ok")
+        detail.append("API ok")
         latency = api_rtt if latency is None else min(latency, api_rtt)
     except Exception as e:  # noqa: BLE001
-        detail.append(f"api: {type(e).__name__}")
+        detail.append(f"porta API {row['api_port']} fechada ({type(e).__name__})")
     if latency is None:
         status = "offline"
+    elif not rtsp_ok:
+        status = "degraded"
     elif latency > warn:
         status = "high_latency"
     else:

@@ -85,7 +85,8 @@ class Driver:
 
     # ---------------- Ao vivo ----------------
     def live_path(self, cam: CameraCtx, quality: str) -> str:
-        raise NotSupported("Informe manualmente o caminho RTSP principal/secundário da câmera")
+        raise NotSupported("Fabricante Genérico sem URL RTSP: informe o caminho em Administração → Câmeras → Editar, "
+                           "ou use Descobrir câmeras (ONVIF) ou outro fabricante no servidor")
 
     def live_url(self, srv: ServerCtx, cam: CameraCtx, quality: str) -> str:
         explicit = cam.sub_path if quality == "sub" else cam.main_path

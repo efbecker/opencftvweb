@@ -200,7 +200,7 @@ export class AdminView {
         try {
             const r = await api.post(`/api/servers/${s.id}/check`);
             toast(`${s.name}: ${STATUS_LABEL[r.status]}${r.latency_ms != null ? ` (${r.latency_ms} ms)` : ''} — ${r.detail}`,
-                r.status === 'online' ? 'success' : r.status === 'offline' ? 'error' : 'info', 6000);
+                r.status === 'online' ? 'success' : r.status === 'offline' ? 'error' : 'info', 10000);
             this.show('servers');
         } catch (e) {
             toastError(e);
@@ -256,6 +256,9 @@ export class AdminView {
             content = h('div',
                 h('p.muted', note ? `Descoberta automática indisponível: ${note}` : 'Nenhum canal retornado pelo equipamento.'),
                 h('p', 'Criar canais manualmente (o caminho RTSP padrão do fabricante será usado; ajuste depois em Câmeras):'),
+                s.vendor === 'generic' ? h('p.error', 'Atenção: o fabricante "Genérico" não tem caminho RTSP padrão. As câmeras criadas ' +
+                    'aqui só terão vídeo depois que você informar a URL RTSP de cada uma em Administração → Câmeras → Editar. ' +
+                    'Se o servidor for Hikvision, Dahua/Intelbras ou Digifort, edite o fabricante antes.') : null,
                 h('div.form-grid', h('div.form-row', h('label', 'Quantidade de canais'), count),
                     h('div.form-row', h('label', 'Prefixo do nome'), prefix),
                     h('div.form-row', h('label', 'Grupo'), groupSel)));
@@ -319,6 +322,7 @@ export class AdminView {
                 h('td', grp[c.group_id] || '—'), h('td', c.has_ptz ? 'Sim' : '—'), h('td', c.has_audio ? 'Sim' : '—'),
                 h('td.small', c.main_path || c.sub_path ? 'personalizado' : 'padrão'),
                 h('td.actions',
+                    h('button.btn.btn-sm', {type: 'button', title: 'Testa as URLs RTSP com ffprobe a partir do servidor', onclick: () => this.probeCamera(c)}, 'Testar stream'),
                     h('button.btn.btn-sm', {type: 'button', onclick: () => this.editCamera(c)}, 'Editar'),
                     h('button.btn.btn-sm.btn-danger', {type: 'button', onclick: () => this.deleteCamera(c)}, 'Excluir'))))
                 : h('tr', h('td', {colspan: 8}, h('p.muted.pad', 'Nenhuma câmera. Use "Câmeras" na aba Servidores para descobrir/criar canais.'))));
@@ -346,6 +350,26 @@ export class AdminView {
             toast('Câmera salva', 'success');
             this.show('cameras');
         }
+    }
+
+    async probeCamera(c) {
+        const box = h('div', h('p.muted', 'Testando as URLs RTSP a partir do servidor WebCFTV (até 15 s)…'));
+        const done = api.post(`/api/cameras/${c.id}/probe`).then(r => {
+            fill(box, ['main', 'sub'].map(q => {
+                const x = r[q] || {};
+                const streams = (x.streams || []).map(st => st.codec_type === 'video'
+                    ? `vídeo ${st.codec_name} ${st.width}x${st.height}` : `${st.codec_type} ${st.codec_name}`).join(' · ');
+                return h('div.probe-result',
+                    h('h4', q === 'main' ? 'Main-Stream (HD)' : 'Sub-Stream (mosaico)', ' ',
+                        h(x.ok ? 'span.probe-ok' : 'span.probe-bad', x.ok ? '✓ OK' : '✗ Falhou')),
+                    x.url ? h('div.small', 'URL: ', h('code', x.url)) : null,
+                    x.same_as_main ? h('div.small.muted', 'Sem sub-stream configurado: usa o mesmo do main.') : null,
+                    streams ? h('div.small', streams) : null,
+                    x.error ? h('pre', x.error) : null);
+            }));
+        }).catch(e => fill(box, h('p.error', e.message)));
+        modal(`Diagnóstico de stream · ${c.name}`, box, {wide: true, actions: [{label: 'Fechar', value: null}]});
+        await done;
     }
 
     async deleteCamera(c) {
@@ -521,7 +545,7 @@ export class AdminView {
                 const s = await api.get('/api/system/status');
                 const card = (label, value, cls = '') => h(`div.card${cls}`, h('div.card-value', String(value)), h('div.card-label', label));
                 fill(box, 
-                    card('Servidores', s.servers), card('Online', s.online, '.ok'), card('Latência alta', s.high_latency, '.warn'),
+                    card('Servidores', s.servers), card('Online', s.online, '.ok'), card('Latência alta', s.high_latency, '.warn'), card('Sem RTSP', s.degraded, '.warn'),
                     card('Offline', s.offline, '.bad'), card('Câmeras', s.cameras), card('Usuários ativos', s.users),
                     card('Sessões abertas', s.sessions),
                     card('Media gateway', s.media_gateway.ok ? `OK · ${s.media_gateway.active}/${s.media_gateway.streams} streams ativos` : 'INDISPONÍVEL',

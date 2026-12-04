@@ -122,3 +122,17 @@ def test_websocket_requires_auth(client):
         with pytest.raises(WebSocketDisconnect) as e:
             ws.receive_text()
         assert e.value.code == 4401
+
+
+def test_camera_without_rtsp_url_reports_clearly(client):
+    from starlette.websockets import WebSocketDisconnect
+    login(client, "admin", "Admin@12345")
+    sid = client.post("/api/servers", headers=H, json={"name": "GEN", "host": "10.9.9.9"}).json()["id"]
+    cid = client.post("/api/cameras", headers=H, json={"server_id": sid, "channel": 1, "name": "Sem URL"}).json()["id"]
+    r = client.post(f"/api/cameras/{cid}/probe", headers=H).json()
+    assert r["main"]["ok"] is False and "URL RTSP" in r["main"]["error"]
+    assert client.get(f"/api/stream/snapshot/{cid}").status_code == 400
+    with client.websocket_connect(f"/api/stream/ws?camera={cid}") as ws:
+        with pytest.raises(WebSocketDisconnect) as e:
+            ws.receive_text()
+        assert e.value.code == 4404

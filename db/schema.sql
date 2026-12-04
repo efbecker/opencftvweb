@@ -24,6 +24,9 @@ DO $$ BEGIN
     CREATE TYPE server_status AS ENUM ('unknown', 'online', 'offline', 'high_latency');
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
+-- 'degraded': host responde, mas a porta RTSP não fala RTSP (porta errada / serviço RTSP desligado)
+ALTER TYPE server_status ADD VALUE IF NOT EXISTS 'degraded';
+
 DO $$ BEGIN
     CREATE TYPE export_status AS ENUM ('pending', 'running', 'done', 'failed', 'expired');
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;

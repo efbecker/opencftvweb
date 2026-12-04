@@ -40,6 +40,7 @@ async def status(user: CurrentUser = Depends(require("servers.manage"))):
                   (SELECT count(*) FROM servers WHERE status='online') AS online,
                   (SELECT count(*) FROM servers WHERE status='offline') AS offline,
                   (SELECT count(*) FROM servers WHERE status='high_latency') AS high_latency,
+                  (SELECT count(*) FROM servers WHERE status='degraded') AS degraded,
                   (SELECT count(*) FROM cameras) AS cameras,
                   (SELECT count(*) FROM users WHERE is_active) AS users,
                   (SELECT count(*) FROM sessions WHERE expires_at > now()) AS sessions""")

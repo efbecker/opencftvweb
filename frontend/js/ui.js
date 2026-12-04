@@ -198,7 +198,7 @@ export function fmtBytes(n) {
     return `${n.toFixed(i ? 1 : 0)} ${u[i]}`;
 }
 
-export const STATUS_LABEL = {online: 'Online', offline: 'Offline', high_latency: 'Latência Alta', unknown: 'Verificando'};
+export const STATUS_LABEL = {online: 'Online', offline: 'Offline', high_latency: 'Latência Alta', degraded: 'Sem RTSP', unknown: 'Verificando'};
 
 export function download(blob, filename) {
     const a = h('a', {href: URL.createObjectURL(blob), download: filename});
