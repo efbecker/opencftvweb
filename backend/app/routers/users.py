@@ -49,7 +49,7 @@ async def _set_access(conn, uid: int, server_ids: Optional[list[int]], group_ids
 @router.get("")
 async def list_users(user: CurrentUser = Depends(require("users.manage"))):
     rows = await db.pool().fetch(
-        """SELECT u.id, u.username, u.full_name, u.role::text AS role, u.is_active, u.must_change_pw,
+        """SELECT u.id, u.username, u.full_name, u.role::text AS role, u.is_active, u.must_change_pw, u.auth_source,
                   u.last_login_at, u.created_at,
                   COALESCE((SELECT array_agg(server_id) FROM user_server_access WHERE user_id=u.id), '{}') AS server_ids,
                   COALESCE((SELECT array_agg(group_id) FROM user_group_access WHERE user_id=u.id), '{}') AS group_ids
@@ -80,8 +80,11 @@ async def update_user(uid: int, body: UserUpdate, user: CurrentUser = Depends(re
         raise HTTPException(400, "Você não pode rebaixar ou desativar a própria conta")
     data = body.model_dump(exclude_unset=True)
     async with db.pool().acquire() as conn, conn.transaction():
-        if not await conn.fetchval("SELECT 1 FROM users WHERE id=$1", uid):
+        src = await conn.fetchval("SELECT auth_source FROM users WHERE id=$1", uid)
+        if not src:
             raise HTTPException(404, "Usuário não encontrado")
+        if src == "ldap" and data.get("password"):
+            raise HTTPException(400, "Usuário do AD: a senha é a do Active Directory")
         sets, args = [], [uid]
         for k in ("full_name", "role", "is_active", "must_change_pw"):
             if k in data and data[k] is not None:

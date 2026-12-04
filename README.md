@@ -306,6 +306,20 @@ banco não podem ser lidas.
 
 ---
 
+### Active Directory / LDAP
+
+**Administração → Active Directory**: servidores (um por linha, com failover), LDAPS ou StartTLS com validação
+do certificado (CA própria opcional), conta de serviço (senha cifrada), base e filtro de usuário (`{username}`),
+grupos aninhados (`LDAP_MATCHING_RULE_IN_CHAIN`) e o perfil para quem não está em grupo mapeado (padrão: negar).
+
+- Mapeamento **grupo DN → perfil** (Administrador, Operador NOC, Visualizador). Vale o perfil mais alto, e o escopo
+  (servidores e grupos de câmeras) é a soma dos grupos do usuário.
+- No primeiro login, o usuário do AD é criado no WebCFTV. Perfil, nome e escopo são recalculados a cada login, e
+  desativar o usuário no WebCFTV bloqueia o acesso mesmo com a senha certa no AD.
+- Usuários locais (como o `admin`) continuam entrando com a senha local, inclusive com o AD fora do ar.
+- Botões **Testar conexão**, **Buscar grupos** (sem a senha do usuário, com botão para mapear) e **Testar login**.
+  Logins, recusas e alterações ficam na auditoria (`login`, `login_failed`, `ldap.*`).
+
 ### Links NOC (quiosque sem senha)
 
 Para telas de parede e gerenciadores de vídeo-wall: **Administração → Links NOC → + Novo link**.

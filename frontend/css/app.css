@@ -335,3 +335,22 @@ body.kiosk .tile-actions { display: none; }
 .badge-bad { background: rgba(231, 76, 60, .15); color: var(--bad); }
 .bad-text { color: var(--bad); }
 .form-row small { display: block; margin-top: 4px; font-size: 11px; }
+
+/* ---------------- Active Directory / LDAP ---------------- */
+.ldap-cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; align-items: start; margin-top: 10px; }
+.ldap-cols > .tls-panel, .ldap-right > .tls-panel { max-width: none; }
+.ldap-right { display: flex; flex-direction: column; gap: 14px; }
+.ldap-right h4 { margin: 0 0 4px; }
+.ldap-inline { display: flex; gap: 24px; }
+.ldap-maps { display: flex; flex-direction: column; gap: 6px; margin: 8px 0; }
+.ldap-map { display: grid; grid-template-columns: minmax(0, 1fr) 140px auto auto; gap: 6px; align-items: center; }
+.ldap-test { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.ldap-result { margin-top: 10px; font-size: 13px; display: flex; flex-direction: column; gap: 6px; }
+.ldap-groups { display: flex; flex-direction: column; gap: 4px; max-height: 260px; overflow: auto; }
+.ldap-group { display: flex; justify-content: space-between; gap: 8px; align-items: center; font-size: 12px;
+    border-bottom: 1px solid var(--line); padding: 3px 0; }
+.ldap-group .btn { margin-left: 4px; }
+.badge-ad { margin-left: 6px; background: rgba(52, 152, 219, .18); color: #7fb8ff; }
+.small { font-size: 12px; }
+.section-head > div { margin-right: auto; }
+@media (max-width: 1100px) { .ldap-cols { grid-template-columns: 1fr; } }
