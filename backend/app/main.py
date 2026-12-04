@@ -10,7 +10,7 @@ from fastapi.responses import JSONResponse
 
 from . import __version__, db
 from .config import get_settings
-from .routers import auth, cameras, kiosk, layouts, playback, ptz, servers, stream, system, tls, users
+from .routers import auth, cameras, kiosk, layouts, ldap, playback, ptz, servers, stream, system, tls, users
 
 logging.basicConfig(level=os.getenv("WEBCFTV_LOG_LEVEL", "INFO"),
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -27,7 +27,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="WebCFTV API", version=__version__, lifespan=lifespan,
               docs_url="/api/docs", redoc_url=None, openapi_url="/api/openapi.json")
 
-for r in (auth, users, servers, cameras, layouts, kiosk, stream, ptz, playback, system, tls):
+for r in (auth, users, servers, cameras, layouts, kiosk, stream, ptz, playback, system, tls, ldap):
     app.include_router(r.router)
 
 

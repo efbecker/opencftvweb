@@ -30,6 +30,7 @@ async function boot() {
     $$('.nav-tab').forEach(b => b.addEventListener('click', () => show(b.dataset.view)));
     $('#logoutBtn').addEventListener('click', logout);
     $('#passwordBtn').addEventListener('click', () => changePassword(false));
+    if (me.auth_source === 'ldap') $('#passwordBtn').hidden = true; // senha é a do AD
     window.addEventListener('hashchange', () => show(location.hash.slice(1) || 'live'));
     setInterval(() => {
         $('#clock').textContent = fmtDateTime(new Date());

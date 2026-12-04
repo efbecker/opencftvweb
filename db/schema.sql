@@ -221,6 +221,41 @@ CREATE TABLE IF NOT EXISTS tls_settings (
 );
 
 -- ---------------------------------------------------------------------
+-- Active Directory / LDAP (linha única) e mapeamento grupo -> perfil
+-- ---------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS ldap_settings (
+    id            SMALLINT     PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+    enabled       BOOLEAN      NOT NULL DEFAULT FALSE,
+    servers       TEXT         NOT NULL DEFAULT '',      -- um por linha, em ordem de preferência
+    starttls      BOOLEAN      NOT NULL DEFAULT FALSE,
+    verify_cert   BOOLEAN      NOT NULL DEFAULT TRUE,
+    ca_pem        TEXT         NOT NULL DEFAULT '',
+    bind_dn       TEXT         NOT NULL DEFAULT '',
+    bind_pw_enc   TEXT,                                  -- Fernet
+    user_base     TEXT         NOT NULL DEFAULT '',
+    user_filter   TEXT         NOT NULL DEFAULT '(&(objectClass=user)(sAMAccountName={username}))',
+    group_base    TEXT         NOT NULL DEFAULT '',
+    nested        BOOLEAN      NOT NULL DEFAULT TRUE,
+    timeout_s     INTEGER      NOT NULL DEFAULT 5,
+    default_role  VARCHAR(16)  NOT NULL DEFAULT 'deny',  -- deny | viewer | operator | admin
+    updated_by    VARCHAR(64),
+    updated_at    TIMESTAMPTZ  NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS ldap_group_maps (
+    id          SERIAL PRIMARY KEY,
+    group_dn    TEXT        NOT NULL,
+    role        user_role   NOT NULL,
+    server_ids  INTEGER[]   NOT NULL DEFAULT '{}',   -- escopo (operador/visualizador)
+    group_ids   INTEGER[]   NOT NULL DEFAULT '{}'
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_ldap_group_maps_dn ON ldap_group_maps (lower(group_dn));
+
+-- origem do usuário: local (senha Argon2) ou ldap (provisionado no login pelo AD)
+ALTER TABLE users ADD COLUMN IF NOT EXISTS auth_source VARCHAR(8) NOT NULL DEFAULT 'local';
+ALTER TABLE users ADD COLUMN IF NOT EXISTS ldap_dn TEXT;
+
+-- ---------------------------------------------------------------------
 -- Sessões de playback (streams temporários no go2rtc)
 -- ---------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS playback_sessions (

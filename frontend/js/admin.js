@@ -15,7 +15,7 @@ export class AdminView {
         this.vendors = [];
         this.servers = [];
         this.groups = [];
-        const tabs = [['servers', 'Servidores'], ['cameras', 'Câmeras'], ['groups', 'Grupos'], ['users', 'Usuários'],
+        const tabs = [['servers', 'Servidores'], ['cameras', 'Câmeras'], ['groups', 'Grupos'], ['users', 'Usuários'], ['ldap', 'Active Directory'],
             ['kiosk', 'Links NOC'], ['tls', 'Domínio & HTTPS'], ['audit', 'Auditoria'], ['system', 'Sistema']];
         this.tabBar = h('nav.subtabs', tabs.map(([id, label]) => h('button.subtab', {
             type: 'button', dataset: {tab: id}, onclick: () => this.show(id),
@@ -44,6 +44,7 @@ export class AdminView {
             groups: () => this.renderGroups(),
             users: () => this.renderUsers(),
             kiosk: () => this.renderKiosk(),
+            ldap: () => this.renderLdap(),
             tls: () => this.renderTls(),
             audit: () => this.renderAudit(),
             system: () => this.renderSystem(),
@@ -442,7 +443,7 @@ export class AdminView {
             return toastError(e);
         }
         fill(tbody, users.map(u => h('tr', {class: u.is_active ? '' : 'disabled'},
-            h('td', h('strong', u.username)), h('td', u.full_name || '—'), h('td', ROLE_LABEL[u.role]),
+            h('td', h('strong', u.username), u.auth_source === 'ldap' ? h('span.badge.badge-ad', {title: 'Usuário do Active Directory'}, 'AD') : null), h('td', u.full_name || '—'), h('td', ROLE_LABEL[u.role]),
             h('td.small', u.role === 'admin' ? 'Total' : `${u.server_ids.length} servidor(es), ${u.group_ids.length} grupo(s)`),
             h('td', fmtDateTime(u.last_login_at)), h('td', u.is_active ? 'Ativo' : 'Inativo'),
             h('td.actions',
@@ -455,9 +456,10 @@ export class AdminView {
             u ? null : {name: 'username', label: 'Usuário (login)', required: true},
             {name: 'full_name', label: 'Nome completo'},
             {name: 'role', label: 'Papel', type: 'select', options: Object.entries(ROLE_LABEL).map(([value, label]) => ({value, label}))},
-            {name: 'password', label: u ? 'Nova senha (opcional)' : 'Senha', type: 'password', autocomplete: 'new-password',
+            u && u.auth_source === 'ldap' ? {type: 'section', label: 'Usuário do Active Directory: senha do AD; perfil e escopo são recalculados pelos grupos a cada login.'} : null,
+            u && u.auth_source === 'ldap' ? null : {name: 'password', label: u ? 'Nova senha (opcional)' : 'Senha', type: 'password', autocomplete: 'new-password',
                 help: 'Mínimo 10 caracteres combinando maiúsculas, minúsculas, números e símbolos.'},
-            {name: 'must_change_pw', label: 'Exigir troca de senha no próximo login', type: 'checkbox', value: !u},
+            u && u.auth_source === 'ldap' ? null : {name: 'must_change_pw', label: 'Exigir troca de senha no próximo login', type: 'checkbox', value: !u},
             {name: 'is_active', label: 'Ativo', type: 'checkbox', value: true},
             {type: 'section', label: 'Servidores liberados'},
             {name: 'server_ids', label: '', type: 'multiselect', full: true, options: this.servers.map(s => ({value: s.id, label: s.name}))},
@@ -753,12 +755,213 @@ export class AdminView {
         this.body.append(panel);
     }
 
+    // ================================================================ Active Directory / LDAP
+    async renderLdap() {
+        let st;
+        try {
+            [st, this.servers, this.groups] = await Promise.all([api.get('/api/ldap'), api.get('/api/servers'), api.get('/api/groups')]);
+        } catch (e) {
+            return toastError(e);
+        }
+        const ROLE_OPTS = [['admin', 'Administrador'], ['operator', 'Operador NOC'], ['viewer', 'Visualizador']];
+        const inp = (name, attrs = {}) => h('input', {type: 'text', name, value: st[name] ?? '', autocomplete: 'off', ...attrs});
+        const chk = (name, label) => h('label.chk.switch', h('input', {type: 'checkbox', name, checked: Boolean(st[name])}), ' ', label);
+        const row = (label, input, help, cls = '') => h(`div.form-row${cls}`, h('label', label), input, help ? h('small.muted', help) : null);
+
+        const f = {
+            enabled: chk('enabled', 'Autenticação via AD habilitada'),
+            servers: h('textarea.mono', {name: 'servers', rows: 2, placeholder: 'ldaps://ad01.empresa.local\nad02.empresa.local'}, st.servers || ''),
+            starttls: chk('starttls', 'StartTLS (para ldap://389)'),
+            verify: chk('verify_cert', 'Validar certificado'),
+            ca: h('textarea.mono', {name: 'ca_pem', rows: 3, placeholder: '-----BEGIN CERTIFICATE-----'}, st.ca_pem || ''),
+            bindDn: inp('bind_dn', {placeholder: 'CN=svc_cftv,OU=Servicos,DC=empresa,DC=local ou svc_cftv@empresa.local'}),
+            bindPw: h('input', {type: 'password', name: 'bind_password', autocomplete: 'new-password',
+                placeholder: st.bind_password_set ? '•••••• (mantida)' : ''}),
+            userBase: inp('user_base', {placeholder: 'DC=empresa,DC=local'}),
+            userFilter: inp('user_filter', {class: 'mono'}),
+            groupBase: inp('group_base', {placeholder: 'DC=empresa,DC=local'}),
+            timeout: h('input', {type: 'number', name: 'timeout_s', min: 1, max: 60, value: st.timeout_s || 5}),
+            nested: chk('nested', 'Considerar grupos aninhados'),
+            defRole: h('select', {name: 'default_role'}, [['deny', 'Negar acesso'], ...ROLE_OPTS].map(([v, l]) =>
+                h('option', {value: v, selected: st.default_role === v}, l))),
+        };
+        const warn = h('div.tls-alert', {hidden: true});
+        let maps = (st.maps || []).map(m => ({...m}));
+
+        const collect = () => {
+            const v = (el) => el.querySelector ? (el.querySelector('input') || el) : el;
+            return {
+                enabled: v(f.enabled).checked, servers: f.servers.value, starttls: v(f.starttls).checked,
+                verify_cert: v(f.verify).checked, ca_pem: f.ca.value, bind_dn: f.bindDn.value,
+                bind_password: f.bindPw.value || null, user_base: f.userBase.value, user_filter: f.userFilter.value,
+                group_base: f.groupBase.value, nested: v(f.nested).checked, timeout_s: Number(f.timeout.value) || 5,
+                default_role: f.defRole.value,
+                maps: maps.map(m => ({group_dn: m.group_dn, role: m.role, server_ids: m.server_ids || [], group_ids: m.group_ids || []})),
+            };
+        };
+        const refreshWarn = () => {
+            const c = collect();
+            const insecure = c.servers.split(/[\n,;]+/).map(x => x.trim()).filter(Boolean).filter(x => !/^ldaps:\/\//i.test(x));
+            const msgs = [];
+            if (insecure.length && !c.starttls) {
+                msgs.push(`Há servidor sem ldaps:// e o StartTLS está desligado: a senha dos usuários trafega sem criptografia ` +
+                    `(LDAP puro na porta 389). Use ldaps://${insecure[0].replace(/^ldap:\/\//i, '').split(':')[0]}:636 ou ligue o StartTLS.`);
+            }
+            if (!c.verify_cert) msgs.push('A validação do certificado está desligada: use só para teste.');
+            warn.hidden = !msgs.length;
+            fill(warn, msgs.join(' '));
+        };
+        for (const el of [f.servers, f.starttls, f.verify]) el.addEventListener('input', refreshWarn), el.addEventListener('change', refreshWarn);
+
+        // ---------------- mapeamento grupo -> perfil
+        const mapBody = h('div.ldap-maps');
+        const mapHint = h('div.tls-alert', {hidden: true});
+        const scopeText = (m) => m.role === 'admin' ? 'Tudo (administrador)'
+            : `${(m.server_ids || []).length} servidor(es), ${(m.group_ids || []).length} grupo(s)`;
+        const editScope = async (m) => {
+            const fields = [
+                {type: 'section', label: 'Servidores liberados'},
+                {name: 'server_ids', label: '', type: 'multiselect', full: true, options: this.servers.map(x => ({value: x.id, label: x.name}))},
+                {type: 'section', label: 'Grupos de câmeras liberados'},
+                {name: 'group_ids', label: '', type: 'multiselect', full: true, options: this.groups.map(x => ({value: x.id, label: x.name}))},
+            ];
+            const form = buildForm(fields, m);
+            const r = await modal(`Escopo de ${m.group_dn.split(',')[0]}`, form, {wide: true,
+                actions: [{label: 'Cancelar', value: null}, {label: 'OK', primary: true, handler: () => readForm(form, fields)}]});
+            if (r) {
+                Object.assign(m, r);
+                renderMaps();
+            }
+        };
+        const renderMaps = () => {
+            fill(mapBody, maps.map((m, i) => h('div.ldap-map',
+                h('input.mono', {type: 'text', value: m.group_dn, oninput: (e) => { m.group_dn = e.target.value; }}),
+                h('select', {onchange: (e) => { m.role = e.target.value; renderMaps(); }},
+                    ROLE_OPTS.map(([v, l]) => h('option', {value: v, selected: m.role === v}, l))),
+                h('button.btn.btn-sm', {type: 'button', title: 'Servidores e grupos de câmeras que este grupo enxerga',
+                    disabled: m.role === 'admin', onclick: () => editScope(m)}, scopeText(m)),
+                h('button.btn-icon', {type: 'button', title: 'Remover', onclick: () => { maps.splice(i, 1); renderMaps(); }}, '✕'))));
+            const deny = f.defRole.value === 'deny';
+            mapHint.hidden = maps.length > 0 || !deny;
+            fill(mapHint, 'Nenhum grupo mapeado. Como o padrão é "Negar acesso", nenhum usuário do AD consegue entrar. ' +
+                'Para mapear, use o DN completo do grupo (dica: "Buscar grupos" abaixo lista os grupos reais de um usuário, com botão para mapear).');
+        };
+        f.defRole.addEventListener('change', renderMaps);
+        const newDn = h('input.mono', {type: 'text', placeholder: 'CN=NOC-Analistas,OU=Grupos,DC=empresa,DC=local'});
+        const newRole = h('select', ROLE_OPTS.map(([v, l]) => h('option', {value: v, selected: v === 'operator'}, l)));
+        const addMap = (dn, role) => {
+            dn = (dn || '').trim();
+            if (!dn) return;
+            if (maps.some(m => m.group_dn.toLowerCase() === dn.toLowerCase())) return toast('Grupo já mapeado', 'info');
+            maps.push({group_dn: dn, role, server_ids: [], group_ids: []});
+            renderMaps();
+            toast('Grupo adicionado: defina o escopo (servidores/grupos) e clique em Salvar', 'info');
+        };
+
+        // ---------------- testes
+        const tUser = h('input', {type: 'text', placeholder: 'usuário (sAMAccountName)', autocomplete: 'off'});
+        const tPw = h('input', {type: 'password', placeholder: 'senha', autocomplete: 'new-password'});
+        const result = h('div.ldap-result');
+        const ROLE_LABEL_ = Object.fromEntries(ROLE_OPTS);
+        const showUser = (r, title) => fill(result,
+            h('div', h('strong', title), ' ', r.display_name, ' ', h('span.muted.mono', `(${r.dn})`)),
+            h('div', 'Perfil no WebCFTV: ', r.role ? h('strong', ROLE_LABEL_[r.role] + (r.by_default ? ' (perfil padrão)' : '')) : h('strong.bad-text', 'acesso negado (nenhum grupo mapeado)')),
+            h('div.muted', `${r.groups.length} grupo(s):`),
+            h('div.ldap-groups', r.groups.map(g => h('div.ldap-group', h('span.mono', g.dn),
+                g.role ? h('span.badge.badge-ok', ROLE_LABEL_[g.role])
+                    : h('span', ROLE_OPTS.map(([v, l]) => h('button.btn.btn-sm', {type: 'button', onclick: () => addMap(g.dn, v)}, `Mapear: ${l}`)))))));
+        const call = async (btn, url, body) => {
+            btn.disabled = true;
+            try {
+                return await api.post(url, {config: collect(), ...body});
+            } catch (e) {
+                fill(result, h('span.bad-text', e.message));
+                return null;
+            } finally {
+                btn.disabled = false;
+            }
+        };
+        const lookBtn = h('button.btn', {type: 'button'}, '🔍 Buscar grupos (sem senha)');
+        lookBtn.onclick = async () => {
+            if (!tUser.value.trim()) return toast('Informe o usuário', 'info');
+            const r = await call(lookBtn, '/api/ldap/lookup', {username: tUser.value.trim()});
+            if (r) showUser(r, 'Encontrado:');
+        };
+        const loginBtn = h('button.btn', {type: 'button'}, '👤 Testar login');
+        loginBtn.onclick = async () => {
+            if (!tUser.value.trim() || !tPw.value) return toast('Informe usuário e senha', 'info');
+            const r = await call(loginBtn, '/api/ldap/test-login', {username: tUser.value.trim(), password: tPw.value});
+            tPw.value = '';
+            if (r) showUser(r, '✔ Login aceito pelo AD:');
+        };
+        const testBtn = h('button.btn', {type: 'button'}, '⚡ Testar conexão');
+        testBtn.onclick = async () => {
+            const r = await call(testBtn, '/api/ldap/test', {});
+            if (r) {
+                fill(result, h('div', h('strong', '✔ Conectado'), ` em ${r.server}${r.tls ? ' (criptografado)' : ' (SEM criptografia)'}, como `,
+                    h('span.mono', r.bound_as)), r.user_base_ok === false ? h('div.bad-text', 'A base de busca de usuários não foi encontrada.') : null);
+                toast('Conexão com o AD OK', 'success');
+            }
+        };
+        const saveBtn = h('button.btn.btn-primary', {type: 'button'}, '✓ Salvar');
+        saveBtn.onclick = async () => {
+            saveBtn.disabled = true;
+            try {
+                await api.put('/api/ldap', collect());
+                toast('Configuração do AD salva', 'success');
+                this.show('ldap');
+            } catch (e) {
+                toastError(e);
+            } finally {
+                saveBtn.disabled = false;
+            }
+        };
+
+        this.body.append(
+            h('div.section-head', h('div', h('h3', 'Active Directory / LDAP'),
+                h('div.muted', `Login da equipe com a conta do AD e perfil definido por grupo. ${st.ldap_users} usuário(s) do AD já entraram.`)),
+            testBtn, saveBtn),
+            warn,
+            h('div.ldap-cols',
+                h('div.tls-panel.form-grid',
+                    h('div.full', f.enabled),
+                    row('Servidores (um por linha, em ordem de preferência)', f.servers,
+                        'Use o nome que está no certificado (ex.: ldaps://ad01.empresa.local), não o IP.', '.full'),
+                    h('div.full.ldap-inline', f.starttls, f.verify),
+                    row('Certificado da CA (PEM, opcional)', f.ca, 'Só se a CA do AD não for confiável pelo sistema.', '.full'),
+                    row('Conta de serviço (bind DN ou UPN)', f.bindDn),
+                    row('Senha da conta de serviço', f.bindPw, st.bind_password_set ? 'Em branco = mantém a atual.' : ''),
+                    row('Base de busca de usuários', f.userBase, '', '.full'),
+                    row('Filtro de usuário', f.userFilter, 'Precisa conter {username}.', '.full'),
+                    row('Base de grupos (p/ grupos aninhados)', f.groupBase, 'Usada só com grupos aninhados. Vazia = usa o memberOf direto do usuário.'),
+                    row('Timeout (s)', f.timeout),
+                    h('div.full', f.nested),
+                    row('Perfil para usuários sem grupo mapeado', f.defRole, '', '.full')),
+                h('div.ldap-right',
+                    h('div.tls-panel',
+                        h('h4', 'Mapeamento de grupos → perfis'),
+                        h('p.muted', 'Define o perfil de quem entra com a conta do AD. Quando o usuário pertence a vários grupos, vale o ' +
+                            'perfil mais alto, e o escopo (servidores e grupos de câmeras) é a soma dos grupos. Recalculado a cada login.'),
+                        mapHint, mapBody,
+                        h('div.ldap-map', newDn, newRole, h('button.btn.btn-primary', {type: 'button',
+                            onclick: () => { addMap(newDn.value, newRole.value); newDn.value = ''; }}, '+ Adicionar'))),
+                    h('div.tls-panel',
+                        h('h4', 'Testar login de um usuário'),
+                        h('div.ldap-test', tUser, tPw),
+                        h('div.tls-actions', lookBtn, loginBtn),
+                        h('p.muted.small', 'Os testes usam o que está no formulário, mesmo antes de salvar. Usuários locais (como o admin) ' +
+                            'continuam entrando com a senha local, mesmo com o AD fora do ar.'),
+                        result))));
+        renderMaps();
+        refreshWarn();
+    }
+
     // ================================================================ auditoria
     async renderAudit() {
         const action = h('select',
             [['', 'Todas as ações'], ['login', 'Logins'], ['server.', 'Servidores'], ['camera.', 'Câmeras'], ['user.', 'Usuários'],
                 ['ptz.', 'Comandos PTZ'], ['export.', 'Exportações'], ['playback.', 'Playback'], ['snapshot', 'Snapshots'],
-                ['layout.', 'Layouts'], ['kiosk.', 'Links NOC'], ['tls.', 'Domínio & HTTPS']].map(([v, l]) => h('option', {value: v}, l)));
+                ['layout.', 'Layouts'], ['kiosk.', 'Links NOC'], ['tls.', 'Domínio & HTTPS'], ['ldap.', 'Active Directory']].map(([v, l]) => h('option', {value: v}, l)));
         const from = h('input', {type: 'datetime-local'});
         const to = h('input', {type: 'datetime-local'});
         const tbody = h('tbody');

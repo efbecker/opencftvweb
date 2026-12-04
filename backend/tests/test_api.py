@@ -235,3 +235,64 @@ def test_tls_upload_flow(client, monkeypatch):
 
     login(client, "op1", "Operador@123")
     assert client.get("/api/system/tls").status_code == 403
+
+
+def test_ldap_login_flow(client, monkeypatch):
+    from tests import ldapmock
+    ldapmock.install(monkeypatch)
+    login(client, "admin", "Admin@12345")
+    gid = client.post("/api/groups", headers=H, json={"name": "Docas AD"}).json()["id"]
+    cfg = ldapmock.config()
+    cfg["maps"][0]["group_ids"] = [gid]
+    r = client.put("/api/ldap", headers=H, json=cfg)
+    assert r.status_code == 200, r.text
+    st = r.json()
+    assert st["bind_password_set"] and "Svc#123" not in r.text and len(st["maps"]) == 2
+
+    # senha da conta de serviço "mantida" quando não reenviada
+    cfg2 = dict(cfg, bind_password=None, timeout_s=7)
+    assert client.put("/api/ldap", headers=H, json=cfg2).json()["bind_password_set"]
+    assert client.post("/api/ldap/test", headers=H, json={}).json()["server"] == "ldaps://fake-ad:636"
+    look = client.post("/api/ldap/lookup", headers=H, json={"username": "ana"}).json()
+    assert look["role"] == "admin" and {g["role"] for g in look["groups"]} == {"operator", "admin"}
+    assert client.post("/api/ldap/test-login", headers=H, json={"username": "ana", "password": "x"}).status_code == 400
+    assert client.post("/api/ldap/test", headers=H,
+                       json={"config": dict(cfg, servers="down.example")}).status_code == 400
+
+    # login de usuário do AD: provisionado como operador com o escopo do grupo mapeado
+    client.cookies.clear()
+    r = client.post("/api/auth/login", headers=H, json={"username": "ARMAZEM\\joao.silva", "password": "Joao#123"})
+    assert r.status_code == 200, r.text
+    me = client.get("/api/auth/me").json()
+    assert me["username"] == "joao.silva" and me["role"] == "operator" and me["auth_source"] == "ldap"
+    assert client.post("/api/auth/password", headers=H, json={"current_password": "Joao#123",
+                                                              "new_password": "Nova#Senha123"}).status_code == 400
+    # senha errada e usuário sem grupo mapeado
+    client.cookies.clear()
+    assert client.post("/api/auth/login", headers=H, json={"username": "joao.silva", "password": "x"}).status_code == 401
+    r = client.post("/api/auth/login", headers=H, json={"username": "semgrupo", "password": "Sem#1234"})
+    assert r.status_code == 403 and "grupo" in r.json()["detail"]
+    # o admin local continua local mesmo existindo "admin" no AD com outra senha
+    assert client.post("/api/auth/login", headers=H, json={"username": "admin", "password": "Outra#123"}).status_code == 401
+    login(client, "admin", "Admin@12345")
+    users = {u["username"]: u for u in client.get("/api/users").json()}
+    assert users["joao.silva"]["auth_source"] == "ldap" and users["joao.silva"]["group_ids"] == [gid]
+    assert users["admin"]["auth_source"] == "local"
+    uid = users["joao.silva"]["id"]
+    assert client.put(f"/api/users/{uid}", headers=H, json={"password": "Qualquer#123"}).status_code == 400
+
+    # usuário do AD desativado no WebCFTV não entra
+    client.put(f"/api/users/{uid}", headers=H, json={"is_active": False})
+    client.cookies.clear()
+    assert client.post("/api/auth/login", headers=H, json={"username": "joao.silva", "password": "Joao#123"}).status_code == 403
+    # AD fora do ar: 503 claro; usuário local segue entrando
+    login(client, "admin", "Admin@12345")
+    client.put("/api/ldap", headers=H, json=dict(cfg, servers="down.example", bind_password=None))
+    client.cookies.clear()
+    assert client.post("/api/auth/login", headers=H, json={"username": "ana", "password": "Ana#1234"}).status_code == 503
+    login(client, "admin", "Admin@12345")
+    actions = [a for a in client.get("/api/audit").json()["items"]]
+    kinds = {a["action"] for a in actions}
+    assert {"ldap.update", "ldap.test_login", "login", "login_failed"} <= kinds
+    assert any(a["action"] == "login" and (a.get("detail") or {}).get("method") == "ldap" for a in actions)
+    client.put("/api/ldap", headers=H, json=dict(cfg, enabled=False, bind_password=None))
