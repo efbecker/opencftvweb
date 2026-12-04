@@ -30,13 +30,15 @@ export class CftvPlayer {
      * @param {boolean} [opts.liveEdge]     ao vivo: mantém buffer curto; playback: false
      * @param {(state:string, info?:string)=>void} [opts.onstate]
      */
-    constructor(video, {path, modes = ['webrtc', 'mse', 'hls'], reconnect = true, liveEdge = true, onstate = () => {}}) {
+    constructor(video, {path, modes = ['webrtc', 'mse', 'hls'], reconnect = true, liveEdge = true, onstate = () => {},
+                 onauth = () => { location.href = '/login.html'; }}) {
         this.liveEdge = liveEdge;
         this.video = video;
         this.path = path;
         this.modes = modes;
         this.reconnect = reconnect;
         this.onstate = onstate;
+        this.onauth = onauth;
         this.ws = null;
         this.pc = null;
         this.ms = null;
@@ -129,7 +131,8 @@ export class CftvPlayer {
             if (this.ws !== ws) return;
             this.ws = null;
             if (ev.code === 4401) {
-                location.href = '/login.html';
+                this.stopped = true;
+                this.onauth();
                 return;
             }
             if (ev.code === 4403) {
