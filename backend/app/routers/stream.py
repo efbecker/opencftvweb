@@ -24,7 +24,8 @@ from ..acl import get_camera_for_user
 from ..audit import audit
 from ..drivers import NotSupported
 from ..go2rtc import camera_source, go2rtc, playback_stream_name, stream_name
-from ..security import PERMISSIONS, CurrentUser, get_ws_user, require
+from ..security import PERMISSIONS, CurrentUser, client_ip, get_ws_user, require
+from .kiosk import kiosk_camera_ids, kiosk_from_session
 
 log = logging.getLogger("webcftv.stream")
 router = APIRouter(prefix="/api/stream", tags=["stream"])
@@ -59,22 +60,46 @@ async def _resolve_stream(user: CurrentUser, camera: int | None, quality: str, p
     return name
 
 
+async def _resolve_kiosk_stream(kiosk, camera: int | None, quality: str) -> str:
+    """Quiosque: só ao vivo e só as câmeras dos layouts vinculados ao link."""
+    if camera is None or camera not in await kiosk_camera_ids(kiosk):
+        raise PermissionError("Câmera fora dos layouts do quiosque")
+    cam = await db.pool().fetchrow(
+        """SELECT c.*, s.name AS server_name, s.host, s.api_port, s.rtsp_port, s.onvif_port AS server_onvif_port,
+                  s.vendor, s.username_enc, s.password_enc, s.transport::text AS transport,
+                  s.connection_mode::text AS connection_mode, s.timezone, s.enabled AS server_enabled,
+                  s.auto_connect
+           FROM cameras c JOIN servers s ON s.id = c.server_id WHERE c.id=$1""", camera)
+    if not cam or not cam["enabled"] or not cam["server_enabled"]:
+        raise PermissionError("Câmera desabilitada")
+    name = stream_name(camera, quality)
+    await go2rtc.ensure_stream(name, camera_source(dict(cam), quality))
+    return name
+
+
 @router.websocket("/ws")
-async def stream_ws(ws: WebSocket, camera: int | None = None, quality: str = "sub", playback: str | None = None):
+async def stream_ws(ws: WebSocket, camera: int | None = None, quality: str = "sub", playback: str | None = None,
+                    kt: str | None = None):
     # Aceita antes de recusar para que o navegador receba o código (4401/4403) no onclose;
     # recusar no handshake gera só um HTTP 403 indistinguível de falha de rede.
     await ws.accept()
     if not _origin_ok(ws):
         await ws.close(code=4403, reason="origin")
         return
-    user = await get_ws_user(ws)
-    if not user:
+    user = None if kt else await get_ws_user(ws)
+    kiosk = await kiosk_from_session(kt, client_ip(ws)) if kt else None
+    if not user and not kiosk:
         await ws.close(code=4401, reason="auth")
         return
+    who = user.username if user else f"quiosque:{kiosk['name']}"
     try:
-        name = await _resolve_stream(user, camera, "sub" if quality == "sub" else "main", playback)
+        q = "sub" if quality == "sub" else "main"
+        if user:
+            name = await _resolve_stream(user, camera, q, playback)
+        else:
+            name = await _resolve_kiosk_stream(kiosk, camera, q)
     except (PermissionError, HTTPException, ValueError) as e:
-        log.info("stream negado para %s: %s", user.username, e)
+        log.info("stream negado para %s: %s", who, e)
         await ws.close(code=4403, reason="forbidden")
         return
     except NotSupported:

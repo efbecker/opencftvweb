@@ -47,10 +47,11 @@ def client():
         async def delete_stream(self, name): streams.pop(name, None)
         async def ensure_stream(self, name, src, existing=None, force=False): streams.setdefault(name, src)
         async def frame_jpeg(self, name): return b"\xff\xd8jpeg\xff\xd9"
+        def ws_url(self, name): return "ws://127.0.0.1:9/api/ws"
 
     fake = FakeGo2RTC()
     for mod in ("app.go2rtc", "app.routers.servers", "app.routers.cameras", "app.routers.stream",
-                "app.routers.playback", "app.routers.system"):
+                "app.routers.playback", "app.routers.system", "app.routers.kiosk"):
         __import__(mod)
         import sys
         setattr(sys.modules[mod], "go2rtc", fake)
@@ -136,3 +137,59 @@ def test_camera_without_rtsp_url_reports_clearly(client):
         with pytest.raises(WebSocketDisconnect) as e:
             ws.receive_text()
         assert e.value.code == 4404
+
+
+def test_kiosk_links(client):
+    from starlette.websockets import WebSocketDisconnect
+    login(client, "admin", "Admin@12345")
+    sid = client.post("/api/servers", headers=H, json={"name": "KSK", "host": "10.7.7.7", "vendor": "hikvision"}).json()["id"]
+    client.post("/api/cameras/bulk", headers=H, json={
+        "server_id": sid, "channels": [{"channel": 1, "name": "Doca"}, {"channel": 2, "name": "Cofre"}]})
+    cams = {c["name"]: c["id"] for s in client.get("/api/tree").json() for c in s["cameras"]}
+    lid = client.post("/api/layouts", headers=H, json={"name": "Parede", "grid": "2x2",
+                                                       "cells": [cams["Doca"], None]}).json()["id"]
+    assert any(l["id"] == lid for l in client.get("/api/kiosk/layouts").json())
+    r = client.post("/api/kiosk/links", headers=H, json={"name": "TV NOC", "layout_ids": [lid]})
+    assert r.status_code == 200, r.text
+    kid, url = r.json()["id"], r.json()["url"]
+    token = url.split("#", 1)[1]
+    assert "/kiosk.html#" in url and len(token) >= 40
+    assert token not in client.get("/api/kiosk/links").text
+    assert client.get(f"/api/kiosk/links/{kid}/url").json()["url"] == url
+    assert client.post("/api/kiosk/links", headers=H, json={
+        "name": "x", "layout_ids": [lid], "allowed_cidrs": ["999.1.1.1"]}).status_code == 422
+
+    client.cookies.clear()  # o quiosque não usa a sessão de ninguém
+    assert client.post("/api/kiosk/session", json={"token": "x" * 43}).status_code == 401
+    s = client.post("/api/kiosk/session", json={"token": token}).json()["session"]
+    auth = {"Authorization": f"Bearer {s}"}
+    cfg = client.get("/api/kiosk/config", headers=auth).json()
+    assert cfg["fit"] == "cover" and cfg["layouts"][0]["cells"][0]["name"] == "Doca"
+    assert cfg["layouts"][0]["cells"][1] is None
+    # sessão de quiosque não abre a API normal
+    assert client.get("/api/tree", headers=auth).status_code == 401
+    # câmera fora do layout: negada
+    with client.websocket_connect(f"/api/stream/ws?camera={cams['Cofre']}&kt={s}") as ws:
+        with pytest.raises(WebSocketDisconnect) as e:
+            ws.receive_text()
+        assert e.value.code == 4403
+    # câmera do layout: autorizada (o dublê do go2rtc não aceita WS => 4502, depois da autorização)
+    with client.websocket_connect(f"/api/stream/ws?camera={cams['Doca']}&kt={s}") as ws:
+        with pytest.raises(WebSocketDisconnect) as e:
+            ws.receive_text()
+        assert e.value.code == 4502
+
+    login(client, "admin", "Admin@12345")
+    assert client.post(f"/api/kiosk/links/{kid}/revoke", headers=H).status_code == 200
+    actions = [a["action"] for a in client.get("/api/audit").json()["items"]]
+    assert {"kiosk.create", "kiosk.access", "kiosk.revoke"} <= set(actions)
+    client.cookies.clear()
+    assert client.get("/api/kiosk/config", headers=auth).status_code == 401
+    assert client.post("/api/kiosk/session", json={"token": token}).status_code == 403
+
+    # restrição por IP (o cliente de teste não tem IP => recusado)
+    login(client, "admin", "Admin@12345")
+    url2 = client.post("/api/kiosk/links", headers=H, json={
+        "name": "TV 2", "layout_ids": [lid], "allowed_cidrs": ["10.20.0.0/24"]}).json()["url"]
+    client.cookies.clear()
+    assert client.post("/api/kiosk/session", json={"token": url2.split("#")[1]}).status_code == 403

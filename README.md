@@ -294,6 +294,18 @@ banco não podem ser lidas.
 
 ---
 
+### Links NOC (quiosque sem senha)
+
+Para telas de parede e gerenciadores de vídeo-wall: **Administração → Links NOC → + Novo link**.
+
+- Escolha um ou mais layouts salvos (com vários, a tela alterna entre eles no intervalo definido).
+- Opcional: IPs/faixas permitidos (ex.: `10.20.0.0/24`) e data de expiração.
+- O endereço gerado (`https://servidor/kiosk.html#<token>`) abre direto em modo NOC, **somente visualização**
+  (sem PTZ, playback, snapshot, áudio ou administração). Pode ser usado em iframe.
+- O token (256 bits) fica no fragmento `#` e não aparece nos logs do Apache. "Copiar link" mostra o endereço de novo.
+- Editar o layout atualiza as telas em até 1 minuto; **Revogar** derruba o acesso no mesmo intervalo.
+- Acessos, recusas, criação, cópia e revogação ficam na auditoria (`kiosk.*`).
+
 ## 5. Compatibilidade de fabricantes e limitações conhecidas
 
 | Recurso | Genérico (RTSP/ONVIF) | Hikvision (ISAPI) | Dahua / Intelbras (CGI) | Digifort |

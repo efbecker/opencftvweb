@@ -178,6 +178,26 @@ CREATE TABLE IF NOT EXISTS layouts (
 );
 
 -- ---------------------------------------------------------------------
+-- Links de quiosque (modo NOC sem senha, somente visualização)
+-- ---------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS kiosk_links (
+    id             SERIAL PRIMARY KEY,
+    name           VARCHAR(128) NOT NULL,
+    token_hash     CHAR(64)     NOT NULL UNIQUE,         -- SHA-256 do token (busca)
+    token_enc      TEXT         NOT NULL,                -- token cifrado (Fernet) p/ copiar o link de novo
+    layout_ids     INTEGER[]    NOT NULL,                -- 1 layout ou vários em rotação
+    rotation_s     INTEGER      NOT NULL DEFAULT 0,      -- 0 = sem rotação
+    fit            VARCHAR(8)   NOT NULL DEFAULT 'cover', -- cover (preencher) | contain (ajustar)
+    allowed_cidrs  TEXT[]       NOT NULL DEFAULT '{}',   -- vazio = qualquer IP
+    expires_at     TIMESTAMPTZ,
+    revoked_at     TIMESTAMPTZ,
+    created_by     INTEGER      REFERENCES users(id) ON DELETE SET NULL,
+    created_at     TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    last_used_at   TIMESTAMPTZ,
+    last_ip        INET
+);
+
+-- ---------------------------------------------------------------------
 -- Sessões de playback (streams temporários no go2rtc)
 -- ---------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS playback_sessions (

@@ -305,3 +305,16 @@ body.noc .matrix { gap: 1px; padding: 0; }
 .probe-result pre { white-space: pre-wrap; word-break: break-all; background: var(--bg-0); border: 1px solid var(--line); padding: 8px; border-radius: var(--radius); font-size: 12px; max-height: 160px; overflow: auto; }
 .probe-ok { color: var(--ok); }
 .probe-bad { color: var(--bad); }
+
+/* ---------------- Quiosque (link NOC sem senha) ---------------- */
+body.kiosk { overflow: hidden; cursor: default; }
+body.kiosk main { height: 100vh; display: flex; flex-direction: column; }
+body.kiosk .matrix { gap: 1px; padding: 0; }
+body.kiosk .tile-actions { display: none; }
+.kiosk-bar {
+    position: fixed; right: 8px; bottom: 6px; display: flex; gap: 12px; align-items: center;
+    background: rgba(0, 0, 0, .55); padding: 3px 10px; border-radius: 4px; font-size: 12px; color: #c9d3e3;
+    pointer-events: none; font-variant-numeric: tabular-nums;
+}
+.kiosk-msg { margin: auto; text-align: center; max-width: 520px; }
+.kiosk-msg h2 { margin: 12px 0 6px; }

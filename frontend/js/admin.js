@@ -16,7 +16,7 @@ export class AdminView {
         this.servers = [];
         this.groups = [];
         const tabs = [['servers', 'Servidores'], ['cameras', 'Câmeras'], ['groups', 'Grupos'], ['users', 'Usuários'],
-            ['audit', 'Auditoria'], ['system', 'Sistema']];
+            ['kiosk', 'Links NOC'], ['audit', 'Auditoria'], ['system', 'Sistema']];
         this.tabBar = h('nav.subtabs', tabs.map(([id, label]) => h('button.subtab', {
             type: 'button', dataset: {tab: id}, onclick: () => this.show(id),
         }, label)));
@@ -43,6 +43,7 @@ export class AdminView {
             cameras: () => this.renderCameras(),
             groups: () => this.renderGroups(),
             users: () => this.renderUsers(),
+            kiosk: () => this.renderKiosk(),
             audit: () => this.renderAudit(),
             system: () => this.renderSystem(),
         })[tab]();
@@ -492,12 +493,159 @@ export class AdminView {
         }
     }
 
+    // ================================================================ links de quiosque (NOC sem senha)
+    async renderKiosk() {
+        const tbody = h('tbody');
+        this.body.append(h('div.section-head', h('h3', 'Links NOC (quiosque sem senha)'),
+            h('button.btn.btn-primary', {type: 'button', onclick: () => this.editKiosk()}, '+ Novo link')),
+        h('p.muted', 'Gera um endereço que abre direto o modo NOC de um ou mais layouts, sem login. ' +
+            'Somente visualização: sem PTZ, playback, snapshot, áudio ou administração. ' +
+            'Para mudar as câmeras da tela, edite o layout: a TV atualiza sozinha em até 1 minuto.'),
+        h('table.table', h('thead', h('tr', ['Nome', 'Layouts', 'Restrição de IP', 'Expira', 'Último acesso', 'Status', 'Ações']
+            .map(t => h('th', t)))), tbody));
+        let links;
+        try {
+            [links, this.kioskLayouts] = await Promise.all([api.get('/api/kiosk/links'), api.get('/api/kiosk/layouts')]);
+        } catch (e) {
+            return toastError(e);
+        }
+        const lname = (id) => {
+            const l = this.kioskLayouts.find(x => x.id === id);
+            return l ? l.name : `#${id} (excluído)`;
+        };
+        const ST = {active: 'Ativo', revoked: 'Revogado', expired: 'Expirado'};
+        fill(tbody, links.map(k => h('tr', {class: k.status === 'active' ? '' : 'disabled'},
+            h('td', h('strong', k.name)),
+            h('td.small', k.layout_ids.map(lname).join(', ') + (k.layout_ids.length > 1 && k.rotation_s ? ` · troca a cada ${k.rotation_s}s` : '')),
+            h('td.small', k.allowed_cidrs.length ? k.allowed_cidrs.join(', ') : 'Qualquer IP'),
+            h('td', k.expires_at ? fmtDateTime(k.expires_at) : 'Nunca'),
+            h('td.small', k.last_used_at ? `${fmtDateTime(k.last_used_at)} · ${k.last_ip || ''}` : '—'),
+            h('td', ST[k.status] || k.status),
+            h('td.actions',
+                k.status === 'active' ? h('button.btn.btn-sm', {type: 'button', onclick: () => this.showKioskUrl(k)}, '🔗 Copiar link') : null,
+                h('button.btn.btn-sm', {type: 'button', onclick: () => this.editKiosk(k)}, 'Editar'),
+                k.status === 'active' ? h('button.btn.btn-sm.btn-danger', {type: 'button', onclick: () => this.revokeKiosk(k)}, 'Revogar')
+                    : h('button.btn.btn-sm.btn-danger', {type: 'button', onclick: () => this.deleteKiosk(k)}, 'Excluir')))));
+        if (!links.length) tbody.append(h('tr', h('td', {colspan: 7}, h('span.muted', 'Nenhum link criado.'))));
+    }
+
+    async editKiosk(k) {
+        if (!this.kioskLayouts) this.kioskLayouts = await api.get('/api/kiosk/layouts').catch(() => []);
+        if (!this.kioskLayouts || !this.kioskLayouts.length) {
+            return toast('Salve primeiro um layout em Ao Vivo (botão 💾 Salvar) para usar no link.', 'info');
+        }
+        const toLocal = (iso) => {
+            if (!iso) return '';
+            const d = new Date(iso);
+            const p = (n) => String(n).padStart(2, '0');
+            return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+        };
+        const fields = [
+            {name: 'name', label: 'Nome (ex.: TV NOC Parede 1)', required: true, full: true},
+            {type: 'section', label: 'Layouts exibidos'},
+            {name: 'layout_ids', label: '', type: 'multiselect', full: true,
+                options: this.kioskLayouts.map(l => ({value: l.id, label: `${l.name} (${l.grid}) · de ${l.owner}`}))},
+            {name: 'rotation_s', label: 'Trocar de layout a cada (segundos)', type: 'number', min: 0, max: 3600, value: 30,
+                help: 'Só vale com mais de um layout. 0 = não troca.'},
+            {name: 'fit', label: 'Imagem', type: 'select', options: [
+                {value: 'cover', label: 'Preencher o quadrante (sem faixas pretas)'},
+                {value: 'contain', label: 'Ajustar (imagem inteira)'}]},
+            {type: 'section', label: 'Segurança'},
+            {name: 'allowed_cidrs', label: 'IPs ou faixas permitidas (opcional)', type: 'textarea', full: true,
+                help: 'Um por linha ou separados por vírgula, ex.: 10.20.0.50 ou 10.20.0.0/24. Vazio = qualquer IP.'},
+            {name: 'expires_at', label: 'Expira em (opcional)', type: 'datetime-local', nullable: true,
+                help: 'Vazio = não expira. Você pode revogar a qualquer momento.'},
+        ];
+        const vals = k ? {...k, allowed_cidrs: k.allowed_cidrs.join('\n'), expires_at: toLocal(k.expires_at)}
+            : {layout_ids: [], fit: 'cover', rotation_s: 30};
+        const form = buildForm(fields, vals);
+        const res = await modal(k ? `Editar link "${k.name}"` : 'Novo link NOC', form, {
+            wide: true,
+            actions: [{label: 'Cancelar', value: null}, {
+                label: 'Salvar', primary: true, handler: async () => {
+                    const d = readForm(form, fields);
+                    if (!d.layout_ids.length) {
+                        toast('Escolha ao menos um layout', 'info');
+                        return false;
+                    }
+                    d.allowed_cidrs = String(d.allowed_cidrs || '').split(/[\s,;]+/).filter(Boolean);
+                    d.rotation_s = d.rotation_s || 0;
+                    d.expires_at = d.expires_at ? new Date(d.expires_at).toISOString() : null;
+                    if (k) {
+                        await api.put(`/api/kiosk/links/${k.id}`, d);
+                        return {};
+                    }
+                    return await api.post('/api/kiosk/links', d);
+                },
+            }],
+        });
+        if (!res) return;
+        this.show('kiosk');
+        if (res.url) this.urlDialog(res.url);
+    }
+
+    async showKioskUrl(k) {
+        try {
+            const r = await api.get(`/api/kiosk/links/${k.id}/url`);
+            this.urlDialog(r.url, k.name);
+        } catch (e) {
+            toastError(e);
+        }
+    }
+
+    urlDialog(url, name) {
+        const input = h('input', {type: 'text', value: url, readOnly: true, onfocus: (e) => e.target.select()});
+        const copy = async () => {
+            input.select();
+            try {
+                await navigator.clipboard.writeText(url);
+            } catch {
+                document.execCommand('copy');
+            }
+            toast('Link copiado', 'success');
+        };
+        modal(name ? `Link NOC · ${name}` : 'Link NOC criado', h('div.form-grid',
+            h('div.form-row.full', h('label', 'Endereço para o gerenciador de telas / navegador da TV'), input),
+            h('p.muted.full', 'Quem tiver este link vê as câmeras dos layouts escolhidos, sem senha. ' +
+                'Trate como uma senha: se vazar, revogue e gere outro. ' +
+                'A página entra em tela cheia com um clique ou com F11; em navegador de quiosque, use a opção de tela cheia dele.')), {
+            wide: true,
+            actions: [{label: 'Abrir', handler: () => {
+                window.open(url, '_blank', 'noopener');
+                return false;
+            }}, {label: '📋 Copiar', primary: true, handler: async () => {
+                await copy();
+                return false;
+            }}, {label: 'Fechar', value: null}],
+        });
+    }
+
+    async revokeKiosk(k) {
+        if (!await confirmDialog(`Revogar o link "${k.name}"? As telas que o usam param em até 1 minuto.`)) return;
+        try {
+            await api.post(`/api/kiosk/links/${k.id}/revoke`);
+            this.show('kiosk');
+        } catch (e) {
+            toastError(e);
+        }
+    }
+
+    async deleteKiosk(k) {
+        if (!await confirmDialog(`Excluir o link "${k.name}"?`)) return;
+        try {
+            await api.del(`/api/kiosk/links/${k.id}`);
+            this.show('kiosk');
+        } catch (e) {
+            toastError(e);
+        }
+    }
+
     // ================================================================ auditoria
     async renderAudit() {
         const action = h('select',
             [['', 'Todas as ações'], ['login', 'Logins'], ['server.', 'Servidores'], ['camera.', 'Câmeras'], ['user.', 'Usuários'],
                 ['ptz.', 'Comandos PTZ'], ['export.', 'Exportações'], ['playback.', 'Playback'], ['snapshot', 'Snapshots'],
-                ['layout.', 'Layouts']].map(([v, l]) => h('option', {value: v}, l)));
+                ['layout.', 'Layouts'], ['kiosk.', 'Links NOC']].map(([v, l]) => h('option', {value: v}, l)));
         const from = h('input', {type: 'datetime-local'});
         const to = h('input', {type: 'datetime-local'});
         const tbody = h('tbody');
