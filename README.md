@@ -124,7 +124,40 @@ exposta além de 80/443 é a 8555 (mídia WebRTC, criptografada com DTLS-SRTP).
 
 ## 3. Instalação
 
-Em um Debian 13 (Trixie) ou posterior, 64 bits, como root:
+### Instalação rápida com curl (recomendada)
+
+Em um Debian 13 (Trixie) ou posterior, 64 bits:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/efbecker/opencftvweb/main/install.sh | sudo bash
+```
+
+As opções são passadas como variáveis de ambiente **depois do `sudo`**:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/efbecker/opencftvweb/main/install.sh | \
+    sudo WEBCFTV_DOMAIN=cftv.suaempresa.local GO2RTC_VERSION=1.9.13 bash
+```
+
+| Variável | Padrão | Descrição |
+|---|---|---|
+| `WEBCFTV_DOMAIN` | `hostname -f` | Nome do site (VirtualHost e certificado) |
+| `WEBCFTV_ADMIN_USER` | `admin` | Login do administrador inicial |
+| `WEBCFTV_API_WORKERS` | `2` | Processos do Uvicorn |
+| `GO2RTC_VERSION` | `latest` | Versão do go2rtc (ex.: `1.9.13`) |
+| `WEBCFTV_REF` | `main` | Branch ou tag do repositório a instalar (ex.: `v1.0.0`) |
+| `WEBCFTV_REPO` | `efbecker/opencftvweb` | Repositório de origem (para forks) |
+| `SKIP_OS_CHECK` | `0` | `1` ignora a verificação de versão do Debian |
+
+Executado via pipe, o script baixa o código do GitHub (`codeload.github.com`, tarball de `WEBCFTV_REF`) para um
+diretório temporário, se reexecuta a partir dele e apaga o temporário no fim. Todo o script fica dentro de uma função
+chamada só na última linha, então um download interrompido não executa nada pela metade. Para **atualizar**, rode o mesmo
+comando de novo.
+
+> Prefere revisar antes de executar? `curl -fsSLO https://raw.githubusercontent.com/efbecker/opencftvweb/main/install.sh`,
+> leia o arquivo e rode `sudo bash install.sh`.
+
+### Instalação a partir de um clone
 
 ```bash
 git clone https://github.com/efbecker/opencftvweb.git
@@ -132,7 +165,7 @@ cd opencftvweb
 sudo WEBCFTV_DOMAIN=cftv.suaempresa.local ./install.sh
 ```
 
-O script:
+### O que o script faz
 
 1. confere a versão do Debian e a arquitetura (amd64/arm64);
 2. instala via `apt`: apache2, postgresql, python3-venv, ffmpeg e utilitários;
@@ -149,7 +182,7 @@ O script:
 11. instala, habilita e reinicia os serviços `systemd`;
 12. libera 80, 443 e 8555 (TCP/UDP) no UFW, se ele estiver ativo.
 
-Rodar de novo **atualiza** código, dependências e configuração do Apache e do systemd. Segredos, banco, `go2rtc.yaml` e
+Rodar de novo (via curl ou clone) **atualiza** código, dependências e configuração do Apache e do systemd. Segredos, banco, `go2rtc.yaml` e
 certificados são preservados.
 
 ### HTTPS com certificado válido
